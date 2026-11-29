@@ -94,3 +94,19 @@ gating, recency half-life 30 d), the ordinary-price buckets, the 10 % hauling re
    re-seed that moves only an untouched old value.
 8. `git reset --hard` is refused by the desktop app's auto-mode classifier; `git merge --ff-only`
    does the branch move.
+
+## Calibration reading (Rocky, live machine, 2026-11-29)
+
+"there isn't much data yet (2 points on each graph). Profit per item has one item that brought in
+about 1x prediction and another that brought in about 0.75x prediction. Days to clear has one item
+that sold much faster and another that is selling much slower but on average the line looks right."
+Reading: too few points to settle anything, and nothing says realized profit runs above the
+prediction; that is the same direction as the ledger table above. Information first (M4) and the
+backtest (M5) stand.
+
+## Amendment (Rocky, 2026-11-29): "Daily profit at listing"
+
+"Lets also add a 'Daily profit at listing' column on export.html": the daily profit the row would
+earn at the listing price, with its own quantity and days to clear. Folded into plan decision 6 and
+[04-listing-upside.md](04-listing-upside.md). Fast-forward of `feature/export-rework` after each
+green gate approved for this run ("1. approved").

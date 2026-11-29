@@ -31,8 +31,9 @@ Acceptance:
   subtraction; the "too much competition" filter is gone; the rivals column stays.
 - The report header names the sales tax and listing fee the estimate used, their source (the
   newest paired rows of the selling character's ledger, or the defaults) and when they were paid.
-- A row whose book is priced above the recent-trade cap shows the ROI it would earn at the listing
-  price, as a column and in the tooltips; the sell price rule itself is unchanged until the backtest.
+- A row whose book is priced above the recent-trade cap shows the ROI and the daily profit it would
+  earn at the listing price, as columns and in the tooltips; the sell price rule itself is unchanged
+  until the backtest.
 - A type with source station sell orders and none at the destination station gets a report; the
   Fuzzwork rejects are re-tested against the station books once they are loaded.
 - The active days column's default minimum is 0.1 and the filter stays.
@@ -103,8 +104,11 @@ answers of 2026-11-29 and the rough edges.
    sell orders and no destination station sell orders gets a report (the estimate values it from
    history). P3.1 measures how many that is; if the pass-through runs into the thousands (a history
    request each), P3.2 gates it on a Fuzzwork Domain buy order existing for the type.
-6. **The listing-price upside is shown, not acted on.** New column "ROI at listing" = revenue at
-   (cheapest listing − 0.01) ÷ cost/item, blank without destination orders; the revenue/item and
+6. **The listing-price upside is shown, not acted on.** Two columns, blank without destination
+   orders: "ROI at listing" = revenue at (cheapest listing − 0.01) ÷ cost/item, and "daily profit
+   at listing" = (that revenue − cost/item) × quantity ÷ max(days to clear, 1), with the row's own
+   quantity and days to clear (Rocky, 2026-11-29: "Lets also add a 'Daily profit at listing'
+   column on export.html"); the revenue/item and
    ROI tooltips say when the recent-trade cap (the mean of the last five profitable days' capped
    highs) set the sell price and by how much the listing exceeds it. The sell price rule is not
    changed here: Grant's 54 sales with same-day history sat at a median 0.89 of the trailing
@@ -152,7 +156,7 @@ summary from the live machine after M5.
 | M1 | sm | Fee rates from the ledger in the header and the estimate; active days default 0.1 | One route, one module, config plumbing, a re-seed | No | First: smallest, and it moves every ROI |
 | M2 | md | Share of demand; the competition filter removed | Estimate semantics and tests, tooltips, saved fields, docs | No | opus for the estimate |
 | M3 | sm | Station-book re-check of Fuzzwork rejects; no destination sellers gets a report | A second pass over collected rejects, a measurement | No | P3.2 waits for P3.1's count |
-| M4 | sm | "ROI at listing" column and tooltips | Three report fields, one column | No | Information only |
+| M4 | sm | "ROI at listing" and "daily profit at listing" columns and tooltips | Four report fields, two columns | No | Information only |
 | M5 | md | Save every row's prediction; `scripts/backtest.js` | A persist change, a script with pure scoring | No | P5.1 lands right after M1 |
 
 Files: [01-fee-rates.md](01-fee-rates.md), [02-competition-share.md](02-competition-share.md),
