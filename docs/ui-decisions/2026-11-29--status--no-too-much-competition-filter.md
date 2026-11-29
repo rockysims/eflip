@@ -1,0 +1,8 @@
+# No "too much competition" filter
+
+- Situation: the estimate hid a row, with the reason "too much competition", and turned its rivals cell red, when rivals + 1 was above its ROI and its daily profit was under 3M x rivals. It came on top of the competing stock subtracted from the quantity and added to days to clear, so one competition was charged three times, the third by a hard-coded rule no column could show or the owner could change.
+- Proposed: keep the filter and the red cell.
+- Chosen: the filter and the red are removed. `applyFilters` keeps `no report`, `nothing to buy` and `not profitable`; `limitBreaches` names days to clear only; the rivals cell is never red and no rivals maximum is seeded. Rivals still count: they lower the quantity and the daily profit through the share of demand and the revenue per item through the expected relists, and the rivals column keeps its min/max filter for the owner to set a maximum if wanted. The rivals help says it "sets your share of demand, 1 ÷ (1 + rivals), and the expected relists". This replaces the rivals-cell part of 2026-11-25--status--colour-a-cell-red-when-it-breaks-a-filter-limit; days to clear beyond the horizon and a value outside its column's min/max still turn a cell red.
+- Why: "I have a hunch we're filtering out some good opportunities" (owner's words, 2026-11-29); and the owner prefers column filters to hard-coded limits: "I'd like to use the min/max filters built into the table UI instead of hardcoded limits (where it makes sense / fits to do it that way)" (2026-11-25, see the red-cell ruling).
+- Pattern: none
+- Status: ruling

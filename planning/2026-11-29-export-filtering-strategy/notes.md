@@ -170,3 +170,16 @@ the share; `expectedRelists = rivals × REPRICES_PER_RIVAL_PER_DAY × H` counts 
 the relist charge, capped so revenue never goes below 0. Two of the agent's open points fixed the
 same way: a negative observed undercut rate counts as 0; revenue per item is clamped at 0 (the owner
 stops re-pricing before paying more than the item nets). `COMPETE_BAND` leaves the config.
+
+## P2.2 review (Fable, 2026-11-29)
+
+Built by a sonnet agent: the page's words (quantity, days to clear, rivals, revenue/item, ROI, order
+revenue; `recommendedClause`; no "competing" left), `RELIST_FEE_RATE` from the run's listing fee,
+`ROW_EXTRA_FIELDS` (share, rivals, expectedRelists, relistCostPerItemMil) on copied rows and the two
+relist fields on predictions (absence tolerated so a tab still running the older page saves), three
+rulings, the plan doc. Added at review: the observed mark on quantity, days to clear ("demand 40 %
+observed · rivals 20 % observed") and revenue/item ("rivals 20 % observed"), since they now follow
+the blended rivals; the days-to-clear input's title and two CSS comments in export.html; a dated
+note on the 2026-11-25 colour ruling. Left as is: the orders page's snapshot panel shows a dash
+beside "competing volume" for new runs (a later cleanup); a saved prediction is now about 500
+bytes, 3 MB at the cap. 624 tests.

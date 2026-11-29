@@ -50,12 +50,26 @@ orders, destination region history. Changes:
 3. **Sell price**: `min(destBestSellPrice - 0.01, destRecentAverageSellPrice)`
    as today (minus the undercut tick), with `destRecentAverageSellPrice` as
    fallback when no destination orders exist.
-4. **Competing volume**: sum of `volume_remain` over destination sell orders
-   priced at or below `sellPrice * (1 + COMPETE_BAND)` with
-   `COMPETE_BAND = 0.10`. Reported as `competingVolume`.
+4. **Our share of demand** (amended 2026-11-29, M2 of
+   `planning/2026-11-29-export-filtering-strategy`; this item was "competing
+   volume" until then: the `volume_remain` of destination sell orders priced
+   within `COMPETE_BAND = 0.10` of the sell price, reported as
+   `competingVolume`; both are gone). `rivals` counts competing sellers (the
+   per-order recency x proximity model, blended with the book log's observed
+   undercuts, item 14) and our share of the station's sell-side demand is
+   `share = 1 / (1 + rivals)`: each rival undercuts us and we undercut back,
+   so the rivals + 1 sellers take turns at the front of the book and each
+   sells about an equal part ("assuming I'll compete with them for an equal
+   share of the volume"). Nothing is subtracted for the stock already listed:
+   the sell price is at most the cheapest listing - 0.01, so no destination
+   stock is ahead of us at listing; what competes is the undercutting that
+   follows, and the share counts it. Ruling
+   `2026-11-29--status--quantity-is-a-share-of-demand-not-demand-minus-stock`.
 5. **Buy cap**: units to buy over the horizon =
-   `max(0, dailyDemand * DAYS_TO_COMPLETE - competingVolume)`, cumulative per
-   day as today. This replaces the `sellerCount` share divisor. `sellerCount`
+   `max(0, dailyDemand * share * DAYS_TO_COMPLETE)`, cumulative per day as
+   today (until 2026-11-29: `dailyDemand * DAYS_TO_COMPLETE - competingVolume`;
+   with no rivals the share is 1 and the cap is the whole demand over the
+   horizon). This replaces the `sellerCount` share divisor. `sellerCount`
    and `daysSinceSellerUpdate` are still computed and shown. The "seller
    updated too recently" filter is gone (2026-11-25: it made the best picks
    come and go as sellers re-priced; see `docs/ui-decisions/`); the idle
@@ -67,7 +81,10 @@ orders, destination region history. Changes:
    makes the walk buy toward that many units instead of the demand cap,
    ignoring the ROI floor (spend cap kept); the page uses it for a factor
    other than 1.
-7. **Days to clear**: `(volume + competingVolume) / dailyDemand`. For a
+7. **Days to clear**: `volume / (dailyDemand * share)` (until 2026-11-29:
+   `(volume + competingVolume) / dailyDemand`): we sell at our share of the
+   demand, so a walk the demand cap bound clears in exactly the horizon and a
+   walk the ROI floor or the book cut clears sooner. For a
    factor other than 1 the page re-runs the estimate with the factored
    quantity as `targetVolume`, so this follows the factor with real book
    prices.
@@ -80,7 +97,10 @@ orders, destination region history. Changes:
 9. Remove the dead "margin crashed" filter.
 10. Report shape (all Mil values via `roundMils`): `volume`, `costPerItemMil`,
     `revenuePerItemMil`, `profitPerItemMil`, `roi`, `dailyProfitMil`,
-    `daysToClear`, `competingVolume`, `dailyDemand`,
+    `daysToClear`, `dailyDemand`, `rivals` (competing sellers, item 14),
+    `share` (`1 / (1 + rivals)`, 3 dp), `expectedRelists` (our re-prices over
+    the horizon, 2 dp), `relistCostPerItemMil` (what they cost per item, as
+    charged off `revenuePerItemMil`, item 17 of Phase 3; 3 dp),
     `activeSellers`, `daysSinceSellerUpdate` (idle days over every destination
     sell order), `daysSinceInBandSellerUpdate` (the same over the orders within
     `SUPPLY_BAND` above the sell price; the "days idle" cell tooltip),
@@ -92,13 +112,20 @@ orders, destination region history. Changes:
     `'roi'`, else null), `horizonVolume` (the demand cap as whole units),
     `targetVolume` (the quantity asked for; null for a recommendation),
     `floored` (see 12), `filteredReason` (null when the item passes).
-    (2026-11-25: the report also carries the observed-figure fields of item 16.)
+    (2026-11-25: the report also carries the observed-figure fields of item 16.
+    2026-11-29: `competingVolume` is gone from the report; a saved run keeps the
+    key, null from then on, and older runs keep their figure.)
 11. Page-level filters move into `estimate.js` as `applyFilters(report,
     config)` returning a reason string or null, so filtered items can be shown
     with their reason. Reasons, in the order they are checked: `no report`,
     `nothing to buy`, `not profitable` (for a volume of 0 only: an empty
-    source book, no sell price, a target of 0), `too much competition`. (A
-    `seller updated too recently` reason existed until 2026-11-25.) The
+    source book, no sell price, a target of 0). (A `seller updated too
+    recently` reason existed until 2026-11-25. A `too much competition` reason,
+    rivals + 1 above the ROI and a daily profit under 3M x rivals, existed
+    until 2026-11-29: the share already lowers the quantity and the daily
+    profit as rivals rise and the relists lower the revenue, so no rule of its
+    own is needed; the rivals column keeps its min/max filter for the owner;
+    ruling `2026-11-29--status--no-too-much-competition-filter`.) The
     single-column limits (daily profit 1M/day, ROI, active days 0.1) are not
     estimate filters: they are the page's min/max column filters, seeded
     with those values (Phase 3, item 12). The estimate keeps only what no one
@@ -117,11 +144,11 @@ orders, destination region history. Changes:
     within `COST_LIMIT`; otherwise (an empty source book, no sell price) the
     volume-0 raw-prices fallback stays and the filter says `not profitable`.
 13. `limitBreaches(report, config)` returns the report fields whose value
-    breaks a limit of the estimate, in column order: `rivals` (too much
-    competition) and `daysToClear` (beyond `DAYS_TO_COMPLETE`, the horizon: not
-    a filter, a limit the user set). It shares its predicates with
-    `applyFilters` so the two cannot drift, and ignores `isAlwaysShow` and `floored`: it describes
-    the figures, not the row's filtered state. The column filters' limits
+    breaks a limit of the estimate: `['daysToClear']` (beyond
+    `DAYS_TO_COMPLETE`, the horizon: not a filter, a limit the user set) or
+    `[]`. (Until 2026-11-29 it also named `rivals`, for too much competition;
+    the rivals cell is never red now.) It ignores `isAlwaysShow` and `floored`:
+    it describes the figures, not the row's filtered state. The column filters' limits
     (daily profit, ROI, active days) are the page's to check.
 14. **Observed inputs and the blend rule** (2026-11-25;
     `planning/2026-11-25-export-history-columns`, M1). `computeItemReport`
@@ -154,18 +181,20 @@ orders, destination region history. Changes:
     Blended figures:
     - `dailyDemand = fVolume × fillsPerDay + (1 − fVolume) × dailyDemandModel`,
       formed before the walk, so the demand cap, the walk, days to clear,
-      daily profit, days of supply and the "too much competition" filter all
-      follow it. `fillsPerDay` is the summed `volumeRemain` drops of orders
+      daily profit and days of supply all follow it. `fillsPerDay` is the summed `volumeRemain` drops of orders
       present in two consecutive samples, per covered day (order monitor
       decision 13: a drop is a fill). Orders that vanished between samples
       (filled or withdrawn, unknown) are not counted; the stats module
       reports them as `vanishedUnitsPerDay`.
-    - `rivals = fEvents × (undercutsPerDay × max(daysToClear, 1)) + (1 −
-      fEvents) × rivalsModel`, formed after the walk because it needs days to
-      clear. `undercutsPerDay` counts re-prices and new orders that set a new
-      lowest station sell price, per covered day. Competing volume keeps the
-      model's per-order rival weight: it is per order, the observed rate is
-      per type.
+    - `rivals = fEvents × (undercutsPerDay ÷ REPRICES_PER_RIVAL_PER_DAY) + (1 −
+      fEvents) × rivalsModel`, formed before the walk because the share needs
+      it (amended 2026-11-29, M2: it was `undercutsPerDay × max(daysToClear,
+      1)`, formed after the walk). `undercutsPerDay` counts re-prices and new
+      orders that set a new lowest station sell price, per covered day; an
+      active rival re-prices about once a day (`REPRICES_PER_RIVAL_PER_DAY =
+      1`), so the daily undercut rate stands in for the number of active
+      rivals (a negative rate counts as none). `rivals` counts sellers, not
+      undercut events: one seller who re-prices twice a day is one rival.
     A null observed rate (nothing covered) or a fraction of 0 leaves the
     model's figure; fractions are clamped to [0, 1] and a malformed
     observation counts as none.
@@ -208,7 +237,8 @@ orders, destination region history. Changes:
     - `dailyDemandModel`, `dailyDemandObserved`: the history model's daily
       demand and the observed `fillsPerDay`; `dailyDemand` is their blend.
     - `rivalsModel`, `rivalsObserved`: the per-order model's rivals and the
-      observed `undercutsPerDay × max(daysToClear, 1)`; `rivals` is their blend.
+      observed `undercutsPerDay ÷ REPRICES_PER_RIVAL_PER_DAY` (amended
+      2026-11-29, M2); `rivals` is their blend.
     - `avgDaysIdle`, `avgDaysIdleCensored`, `stockTrendPerDay`: observed only
       (item 14).
     - `observedCoverage`: the stats module's `coverage` object, `{windowDays,
@@ -216,8 +246,10 @@ orders, destination region history. Changes:
       coveredDays, fraction}, volume: {gapHours, coveredDays, fraction}}`,
       null without observation.
 
-Tests cover: ordinary price window, recency weights, competing volume band,
-buy cap with and without overhang, marginal stop, days to clear, filters,
+Tests cover: ordinary price window, recency weights, the share of demand (no
+rivals gives the whole demand over the horizon, one active seller halves it,
+an idle one barely changes it), the expected relists and their cap, marginal
+stop, days to clear, filters,
 the observed blend (f = 0 is the model, f = 1 the observed figure, f = 0.5 the
 midpoint, a censored average passes through) and `typicalOrdersPerDay`; the
 stats module has its own `test/market-stats.test.js`.
@@ -267,7 +299,8 @@ Fixtures are small hand-written order/history arrays.
 10. A cell turns dark red (`td.breach`) and its tooltip gains why when its
     displayed value is outside its column's min/max filter ("below the
     column's min 1.5", "above the column's max …"), or when `limitBreaches`
-    names it: too much competition, beyond the N-day horizon. The colour marks
+    names it: beyond the N-day horizon (the "too much competition" red on the
+    rivals cell went with that filter, 2026-11-29). The colour marks
     the value, not the row's filtered state (filtered rows keep their
     dimming); the column helps say when a column goes red. A floored row's quantity tooltip says nothing was worth buying
     and the 1 unit is shown so the figures are real.
@@ -283,7 +316,14 @@ Fixtures are small hand-written order/history arrays.
     `observedFractionEvents`, `observedFractionVolume`, `avgDaysIdle`,
     `dailyDemandObserved`, `rivalsObserved`, numbers or null. `lib/runs.js`
     validates them like the prediction fields; a page from before they
-    existed leaves them out and the run saves null.)
+    existed leaves them out and the run saves null. 2026-11-29, M2: after the
+    `soldBeforeUnits` a row also keeps `ROW_EXTRA_FIELDS` from its report,
+    `share`, `rivals`, `expectedRelists` and `relistCostPerItemMil`, tolerant
+    the same way; every prediction (P5.1) carries `relistCostPerItemMil` and
+    `expectedRelists` beside its `rivals` and `share`, and a prediction
+    from a page that lacks them saves null. `competingVolume` stays in
+    `PREDICTION_FIELDS` and saves null from a report that has none, so older
+    runs still validate.)
 12. **Column filters carry the single-column limits.** The min/max filter
     under each numeric column is seeded in versions (`colFiltersSeedVersion`,
     which reads the older flag `colFiltersSeeded` as version 1, so a bound the
@@ -443,8 +483,40 @@ Fixtures are small hand-written order/history arrays.
     could not be asked); its tooltip says which rows the rates are. The
     revenue/item, ROI and order revenue helps and tooltips name the run's
     rates, and the saved run's `config.SELL_TAX`, `SALES_TAX` and `BROKER_FEE`
-    are the run's rates (no schema change). Relist fees stay out of the
-    estimate (planning decision 3).
+    are the run's rates (no schema change).
+    **Relists are charged** (amended 2026-11-29, M2; Rocky: "Yes, charge
+    relists", after the M1 review found that a relist costs the listing fee
+    rate on the value still unsold, whatever the price change, and that
+    orders relist several times a day: Grant's 274 broker rows on 122 sales;
+    ruling `2026-11-29--status--expected-relists-are-charged-one-per-rival`).
+    Each rival is answered by one re-price a day over the horizon, so
+    `expectedRelists = rivals x REPRICES_PER_RIVAL_PER_DAY x DAYS_TO_COMPLETE`,
+    and the estimate takes `min(gross, expectedRelists x RELIST_FEE_RATE x sell
+    price x RELIST_REMAINING_FRACTION)` per unit off revenue per item
+    (`gross = sell price x (1 - SELL_TAX)`, so revenue never goes below 0: the
+    owner stops re-pricing before it costs more than the item nets). The 0.5 of
+    `RELIST_REMAINING_FRACTION` (the stock left, on average, when a re-price
+    comes) and the one re-price a day per rival (`REPRICES_PER_RIVAL_PER_DAY`)
+    are assumptions that milestone M5's backtest checks against the realized
+    relist share per unit. `reportConfig` passes `RELIST_FEE_RATE =
+    fees.listingFee`, the run's own listing fee rate. The charge enters
+    before the walk, so the marginal ROI stop and the 1-unit floor see the net
+    revenue, and `relistCostPerItemMil` and `expectedRelists` are in the
+    report.
+18. **Share and relist words** (2026-11-29, M2). The quantity help defines the
+    share ("your part of the station's sell-side demand, 1 ÷ (1 + rivals): each
+    rival undercuts you and you undercut back, so the rivals + 1 sellers take
+    turns at the front") and rivals where it first appears; its tooltip reads
+    "Demand cap 25 (10/day × share 0.5 × 5 days)" and then the limit that
+    bound. Days to clear: help "quantity ÷ (demand per day × your share)",
+    tooltip "25 ÷ (10/day × share 0.5)", still red beyond the horizon. The
+    rivals help keeps its weights and says it "sets your share of demand, 1 ÷
+    (1 + rivals), and the expected relists"; the cell is never red. Revenue/item
+    reads "sell price − 3.75% sales tax − 0.6% listing fee − the expected
+    relists", its tooltip adds "0.42M expected relists (6 re-prices: 1.2 rivals
+    × 1 a day × 5 days, at 0.6% on half the stock)" (or "no relists expected",
+    or "capped at the item's net" when the charge took the whole of it); the
+    ROI and order revenue helps and tooltips name the relists too.
 
 ## Gates
 

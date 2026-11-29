@@ -329,7 +329,8 @@ const loadBooks = async ({ start, end, options = {}, onProgress = () => {} }) =>
 };
 
 // The estimate's config for one row (the page re-estimates a row with the same config for another quantity).
-// `fees` is the run's sales tax and listing fee; the estimate reads their sum as SELL_TAX.
+// `fees` is the run's sales tax and listing fee; the estimate reads their sum as SELL_TAX, and the listing fee rate
+// is also what a relist costs (RELIST_FEE_RATE: a re-price is charged like the listing, on the value still unsold).
 const reportConfig = ({ typeId, isAlwaysShow, daysToComplete, minRoi, fees = DEFAULT_FEES }) => ({
 	DAYS_CONSIDERED,
 	DAYS_TO_COMPLETE: daysToComplete,
@@ -337,6 +338,7 @@ const reportConfig = ({ typeId, isAlwaysShow, daysToComplete, minRoi, fees = DEF
 	COST_LIMIT,
 	MIN_ROI: minRoi,
 	SELL_TAX: fees.salesTax + fees.listingFee,
+	RELIST_FEE_RATE: fees.listingFee,
 	isAlwaysShow,
 	ignoreOneActiveSeller: ignoreOneActiveSellerForTypeIds.includes(typeId)
 });
@@ -349,7 +351,7 @@ const reportConfig = ({ typeId, isAlwaysShow, daysToComplete, minRoi, fees = DEF
 // with the in-memory books: the estimate copies before mutating, so that is fine.
 // options ({signal, queue}) is passed through to util so callers can use their own request queue.
 // With `books` (from loadBooks) the orders come from memory; otherwise one request per station.
-// daysToComplete: the horizon the recommended quantity covers (days of demand minus competing stock).
+// daysToComplete: the horizon the recommended quantity covers (days of demand, times our share of it).
 // minRoi: the ROI floor the walk stops at (a source order that returns less is not bought).
 // fees: the run's sales tax and listing fee ({salesTax, listingFee, ...}, see feesFromAnswer); kept on the row so a
 // re-estimate for another quantity charges the same rates.
@@ -738,9 +740,19 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 	const feePct = (rate) => `${ratePercent(rate)}%`;
 	const mil = (v) => v === null || v === undefined ? '?' : `${v}M`;
 	const SUPPLY_BAND_TXT = `within ${pct(cfg.SUPPLY_BAND)} above the sell price`;
+	// The expected relists as a row's tooltips show their working: "6 re-prices: 1.2 rivals × 1 a day × 5 days, at 0.6%
+	// on half the stock" (the estimate: rivals × re-prices a day × horizon, each at the listing fee rate on the
+	// share of the stock still listed when it comes).
+	const STOCK_LEFT_TXT = cfg.RELIST_REMAINING_FRACTION === 0.5 ? 'half the stock' : `${pct(cfg.RELIST_REMAINING_FRACTION)} of the stock`;
+	const relistWorking = (r) => {
+		const n = r.report.expectedRelists;
+		return `${nf.format(n)} re-price${n === 1 ? '' : 's'}: ${nf.format(r.report.rivals)} rivals × ${cfg.REPRICES_PER_RIVAL_PER_DAY} a day × ${r.daysToComplete} days, at ${feePct(r.fees.listingFee)} on ${STOCK_LEFT_TXT}`;
+	};
+	const REPRICES_TXT = cfg.REPRICES_PER_RIVAL_PER_DAY === 1 ? 'one re-price' : `${cfg.REPRICES_PER_RIVAL_PER_DAY} re-prices`;
+	const hasRelists = (r) => r.report.relistCostPerItemMil > 0;
 	// What bound the recommended quantity (the factor-1 report `base`): the demand cap and the limit that cut it.
 	const recommendedClause = (base, minRoi) => {
-		const head = `Demand cap ${nf.format(base.horizonVolume)} (${base.dailyDemand}/day × ${runDaysToComplete} days − ${nf.format(base.competingVolume)} competing)`;
+		const head = `Demand cap ${nf.format(base.horizonVolume)} (${base.dailyDemand}/day × share ${base.share} × ${runDaysToComplete} days)`;
 		// a floored base recommends nothing: its 1 unit is there so the figures are real
 		if (base.floored) {
 			const shown = 'shown for 1 unit so the figures are real';
@@ -759,7 +771,6 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 	// Why a cell is red for a limit of the estimate (limitBreaches names the columns): appended to the cell's
 	// tooltip. A function takes the row. A cell outside its column's min/max says so itself (colFilterBreaches).
 	const BREACH_TEXT = {
-		rivals: 'too much competition',
 		daysToClear: (row) => `beyond the ${row.daysToComplete}-day horizon`
 	};
 	// Observed figures (the book log's, blended into the estimate by covered time; estimate.js, public/market-stats.js).
@@ -768,6 +779,11 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 	// the report and the saved run, not in the tooltip.
 	const rivalsMark = (r) => r.report.observedFractionEvents > 0 ? `${pct(r.report.observedFractionEvents)} observed` : null;
 	const demandMark = (r) => r.report.observedFractionVolume > 0 ? `demand ${pct(r.report.observedFractionVolume)} observed` : null;
+	// quantity and days to clear follow the demand (volume coverage) and the share (rivals: events coverage)
+	const shareMark = (r) => {
+		const parts = [demandMark(r), rivalsMark(r) === null ? null : `rivals ${rivalsMark(r)}`].filter(Boolean);
+		return parts.length > 0 ? parts.join(' · ') : null;
+	};
 	// "2% observed (6 samples)": what the avg days idle figure stands on; the share is the events coverage
 	const coverageWords = (r) => {
 		const cov = r.report.observedCoverage;
@@ -812,11 +828,14 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 			tip: (r) => `${mil(r.report.profitPerItemMil)} profit/item × ${nf.format(orderQty(r))} = ${mil(Math.round(r.report.profitPerItemMil * r.report.volume * 100) / 100)}, over max(${r.report.daysToClear ?? '?'} days to clear, 1)`,
 			mark: demandMark },
 		{ key: 'roi', label: 'ROI', val: (r) => num(r.report.roi), fmt: fmtRoi,
-			help: () => `revenue/item ÷ cost/item for the quantity, revenue being after this run's ${feePct(runFees.salesTax)} sales tax and ${feePct(runFees.listingFee)} listing fee (the header says where they come from). The recommendation stops at the min ROI (${runMinRoi}x), so only a factor above 1 or a 1-unit 'nothing to buy' row goes below it. Red when outside the column's min/max (its min starts at the min ROI and follows that input until you set your own)`,
-			tip: (r) => `${mil(r.report.revenuePerItemMil)} ÷ ${mil(r.report.costPerItemMil)}; revenue is after ${feePct(r.fees.salesTax)} sales tax and ${feePct(r.fees.listingFee)} listing fee` },
+			help: () => `revenue/item ÷ cost/item for the quantity, revenue being after this run's ${feePct(runFees.salesTax)} sales tax, ${feePct(runFees.listingFee)} listing fee and the expected relists, the re-prices that answer the undercuts of rival sellers (the header says where the rates come from; revenue/item has the working). The recommendation stops at the min ROI (${runMinRoi}x), so only a factor above 1 or a 1-unit 'nothing to buy' row goes below it. Red when outside the column's min/max (its min starts at the min ROI and follows that input until you set your own)`,
+			tip: (r) => `${mil(r.report.revenuePerItemMil)} ÷ ${mil(r.report.costPerItemMil)}; revenue is after ${feePct(r.fees.salesTax)} sales tax`
+				+ (hasRelists(r)
+					? `, ${feePct(r.fees.listingFee)} listing fee and ${mil(r.report.relistCostPerItemMil)} expected relists`
+					: ` and ${feePct(r.fees.listingFee)} listing fee; no relists expected`) },
 		{ key: 'factor', label: 'factor', val: (r) => r.factor, help: 'multiplier on the recommended quantity. The row is re-estimated for ceil(recommended × factor), bought for real up the source book. Clear a row\'s factor to follow the global factor again' },
 		{ key: 'qty', label: 'quantity', val: orderQty, fmt: fmtNum,
-			help: () => `recommended × factor, bought for real up the source book, so cost/item, ROI, the order totals, days to clear and daily profit are for this quantity. Recommended = ${runDaysToComplete} days of demand minus competing stock (within ${pct(cfg.COMPETE_BAND)} above the sell price in full, dearer stock by its seller's rival weight), bought while each order still clears ${runMinRoi}x ROI; a factor above 1 buys past that floor. The cell tooltip names the limit that bound. When nothing is worth buying the row shows 1 unit so its figures are real, filtered as 'nothing to buy'`,
+			help: () => `recommended × factor, bought for real up the source book, so cost/item, ROI, the order totals, days to clear and daily profit are for this quantity. Recommended = ${runDaysToComplete} days of demand × your share, bought while each order still clears ${runMinRoi}x ROI; a factor above 1 buys past that floor. Your share is your part of the station's sell-side demand, 1 ÷ (1 + rivals): each rival undercuts you and you undercut back, so the rivals + 1 sellers take turns at the front (rivals: the expected undercutters, see the rivals column). Stock already listed there is not subtracted: you list below it. The cell tooltip names the limit that bound. When nothing is worth buying the row shows 1 unit so its figures are real, filtered as 'nothing to buy'`,
 			tip: (r) => {
 				const base = r.base;
 				const baseWord = base.floored ? 'shown' : 'recommended'; // a floored base recommends nothing
@@ -829,7 +848,8 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 						? `; only ${nf.format(bought)} bought: the ${COST_LIMIT / 1e9}B spend cap`
 						: `; only ${nf.format(bought)} bought: the source station lists no more units`;
 				return `${nf.format(target)} = ${nf.format(base.volume)} ${baseWord} × factor ${r.factor}${outcome}. Recommended: ${recommendedClause(base, r.minRoi)}`;
-			} },
+			},
+			mark: shareMark },
 		{ key: 'daysOfSupply', label: 'days of supply left', val: (r) => num(r.report.daysOfSupply), fmt: fmtRoi,
 			help: `units listed at the destination ${SUPPLY_BAND_TXT} ÷ demand per day: how long until the cheap stock is gone and the price steps up`,
 			tip: (r) => `${nf.format(r.report.supplyVolume)} units listed ${SUPPLY_BAND_TXT} (${mil(r.report.sellPriceMil)}) ÷ ${r.report.dailyDemand}/day`
@@ -838,7 +858,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 			help: 'destination sell orders at any price that were placed or changed within 24h of the newest one; empty when the station has no sell orders. Rivals weights these by price and recency',
 			tip: (r) => `${nf.format(r.report.destSellOrderCount)} sell orders at the station, cheapest ${mil(r.report.destBestSellPriceMil)}; ${r.report.activeSellers ?? 0} active; best buy order ${mil(r.report.destBestBuyPriceMil)}` },
 		{ key: 'rivals', label: 'rivals', val: (r) => num(r.report.rivals), fmt: fmtRoi,
-			help: `expected number of sellers who will undercut you: every sell order at the station counts its chance = ${cfg.RIVAL_RECENCY_DECAY} per idle day since it was touched × 1 within ${pct(cfg.SUPPLY_BAND)} above the sell price, falling as 1/multiple² beyond that. Drives the "too much competition" filter and weights out-of-band stock in competing volume. Red when there is too much competition. ${BLENDED_HELP}`,
+			help: `expected number of sellers who will undercut you: every sell order at the station counts its chance = ${cfg.RIVAL_RECENCY_DECAY} per idle day since it was touched × 1 within ${pct(cfg.SUPPLY_BAND)} above the sell price, falling as 1/multiple² beyond that. Sets your share of demand, 1 ÷ (1 + rivals), and the expected relists (${REPRICES_TXT} a day per rival over the horizon). ${BLENDED_HELP}`,
 			tip: (r) => `${r.report.rivals} expected rivals among ${nf.format(r.report.destSellOrderCount)} sell orders (sell price ${mil(r.report.sellPriceMil)})`,
 			mark: rivalsMark },
 		{ key: 'daysSinceSellerUpdate', label: 'days idle', val: (r) => num(r.report.daysSinceSellerUpdate), fmt: fmtRoi,
@@ -863,20 +883,30 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 			help: `average source price over the orders bought, plus ${pct(HAULING_REWARD_FRACTION)} hauling reward`,
 			tip: (r) => `cheapest source order ${mil(r.report.srcBestSellPriceMil)} + ${pct(HAULING_REWARD_FRACTION)} haul (averaged up the book)` },
 		{ key: 'revenuePerItemMil', label: 'revenue/item', val: (r) => num(r.report.revenuePerItemMil), fmt: fmtMil,
-			help: () => `sell price − ${feePct(runFees.salesTax)} sales tax − ${feePct(runFees.listingFee)} listing fee (this run's rates; the header says where they come from). Sell price = the lower of (cheapest destination listing − 0.01) and the recent sell-side trade average`,
-			tip: (r) => `sell price ${mil(r.report.sellPriceMil)} − ${feePct(r.fees.salesTax)} sales tax − ${feePct(r.fees.listingFee)} listing fee (cheapest listing ${mil(r.report.destBestSellPriceMil)})` },
+			help: () => `sell price − ${feePct(runFees.salesTax)} sales tax − ${feePct(runFees.listingFee)} listing fee − the expected relists (${REPRICES_TXT} per rival a day over the horizon, each at the listing fee rate on ${STOCK_LEFT_TXT}, never more than the item nets). The rates are this run's; the header says where they come from. Sell price = the lower of (cheapest destination listing − 0.01) and the recent sell-side trade average`,
+			tip: (r) => {
+				const rep = r.report;
+				const relists = hasRelists(r)
+					? ` − ${mil(rep.relistCostPerItemMil)} expected relists (${relistWorking(r)}${rep.revenuePerItemMil === 0 ? "; capped at the item's net" : ''})`
+					: '; no relists expected';
+				return `sell price ${mil(rep.sellPriceMil)} − ${feePct(r.fees.salesTax)} sales tax − ${feePct(r.fees.listingFee)} listing fee${relists}; cheapest listing ${mil(rep.destBestSellPriceMil)}`;
+			},
+			mark: (r) => rivalsMark(r) === null ? null : `rivals ${rivalsMark(r)}` },
 		{ key: 'orderCost', label: 'order cost', val: orderCost, fmt: fmtTotal,
 			help: `quantity × cost/item (buy price + ${pct(HAULING_REWARD_FRACTION)} hauling), in millions`,
 			tip: (r) => `${nf.format(orderQty(r))} × ${mil(r.report.costPerItemMil)}` },
 		{ key: 'orderRevenue', label: 'order revenue', val: orderRevenue, fmt: fmtTotal,
-			help: () => `quantity × (sell price − ${feePct(runFees.salesTax)} sales tax − ${feePct(runFees.listingFee)} listing fee), in millions; this run's rates`,
-			tip: (r) => `${nf.format(orderQty(r))} × (${mil(sellPriceOf(r))} − ${feePct(r.fees.salesTax)} − ${feePct(r.fees.listingFee)})` },
+			help: () => `quantity × (sell price − ${feePct(runFees.salesTax)} sales tax − ${feePct(runFees.listingFee)} listing fee − the expected relists per item, see revenue/item), in millions; this run's rates`,
+			tip: (r) => hasRelists(r)
+				? `${nf.format(orderQty(r))} × (${mil(sellPriceOf(r))} − ${feePct(r.fees.salesTax)} − ${feePct(r.fees.listingFee)} − ${mil(r.report.relistCostPerItemMil)} expected relists)`
+				: `${nf.format(orderQty(r))} × (${mil(sellPriceOf(r))} − ${feePct(r.fees.salesTax)} − ${feePct(r.fees.listingFee)}); no relists expected` },
 		{ key: 'orderProfit', label: 'order profit', val: orderProfit, fmt: fmtTotal,
 			help: 'order revenue − order cost, in millions',
 			tip: (r) => `${fmtTotal(orderRevenue(r))} − ${fmtTotal(orderCost(r))}` },
 		{ key: 'daysToClear', label: 'days to clear', val: (r) => num(r.report.daysToClear), fmt: fmtRoi,
-			help: `(quantity + competing stock: within ${pct(cfg.COMPETE_BAND)} above the sell price in full, dearer stock by its seller's rival weight) ÷ demand per day. Red when beyond the days-to-clear horizon`,
-			tip: (r) => `(${nf.format(r.report.volume)} + ${nf.format(r.report.competingVolume)} competing) ÷ ${r.report.dailyDemand}/day` },
+			help: `quantity ÷ (demand per day × your share), where your share of the station's sell-side demand is 1 ÷ (1 + rivals). Red when beyond the days-to-clear horizon`,
+			tip: (r) => `${nf.format(r.report.volume)} ÷ (${r.report.dailyDemand}/day × share ${r.report.share})`,
+			mark: shareMark },
 		{ key: 'soldBefore', label: 'sold before', val: (r) => r.soldBefore ? num(r.soldBefore.units) : null, fmt: fmtNum,
 			help: `units of this type your linked characters sold at the destination in the last ${SOLD_BEFORE_DAYS} days; blank when none. The tooltip gives the sales, the realized net margin per unit and the median days on market`,
 			tip: soldBeforeTip }
@@ -1074,8 +1104,8 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 		tr.classList.toggle('alwaysShowItem', !!row.isAlwaysShow);
 		const nameCell = tr.querySelector('td.nameCell');
 		nameCell.title = row.report.filteredReason || (colHidden ? firstColFilterText(base) : '');
-		// the displayed figures that break a limit turn red, the tooltip says which: the estimate's (too many
-		// rivals, days to clear beyond the horizon) and the columns' own min/max
+		// the displayed figures that break a limit turn red, the tooltip says which: the estimate's (days to clear
+		// beyond the horizon) and the columns' own min/max
 		const breaches = new Set(estimate.limitBreaches(row.report, reportConfig({ typeId: row.typeId, isAlwaysShow: row.isAlwaysShow, daysToComplete: row.daysToComplete, minRoi: row.minRoi, fees: row.fees })));
 		const colBreaches = colFilterBreaches(row);
 		for (const cell of tr.querySelectorAll('td[data-col]')) {

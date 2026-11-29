@@ -1,0 +1,8 @@
+# Expected relists are charged, one re-price a day per rival
+
+- Situation: revenue per item was after the sales tax and the listing fee only. The ledger shows a relist costs the listing fee rate again on the value still unsold, whatever the price change, and that orders relist many times: one order was re-issued nine times in three days, and Grant's ledger has 274 broker fee rows on 122 sales (1.16 B in all). So revenue, ROI and daily profit ran optimistic by what the re-pricing costs.
+- Proposed: leave relists out of the estimate until the backtest measures them.
+- Chosen: charge them. Each expected rival is answered by one re-price a day over the horizon (the owner undercuts back), so expected relists = rivals x 1 a day x days to clear horizon. Each relist costs the run's listing fee rate on half the stock (the stock still listed when a re-price comes, on average: re-prices spread over the clearing time while the stock runs down). The total comes off revenue per item beside the sales tax and the listing fee, never past what the item nets (revenue stays at 0 or more: the owner stops re-pricing before it costs more than the item brings), and before the walk, so the ROI stop and the 1-unit floor see it. The revenue/item, ROI and order revenue helps and tooltips show it ("0.42M expected relists (6 re-prices: 1.2 rivals × 1 a day × 5 days, at 0.6% on half the stock)", or "no relists expected"). The 0.5 and the one a day are assumptions; the backtest (M5) reports the realized relist share per unit to check them.
+- Why: "Yes, charge relists" (owner's words, 2026-11-29, after the M1 review found the relists in the ledger).
+- Pattern: none
+- Status: ruling

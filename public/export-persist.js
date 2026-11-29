@@ -29,7 +29,9 @@
 	const HISTORY_FIELDS = Object.freeze({
 		date: 'string', average: 'number', highest: 'number', lowest: 'number', order_count: 'number', volume: 'number'
 	});
-	// The per-row prediction fields a run keeps (numbers, or null when the report has none).
+	// The per-row prediction fields a run keeps (numbers, or null when the report has none). competingVolume stays
+	// although the estimate no longer computes it (the share of demand replaced the stock subtraction, M2): a new
+	// report has none, so it saves as null, and a run saved before M2 still validates and keeps its figure.
 	const PREDICTION_FIELDS = Object.freeze([
 		'costPerItemMil', 'revenuePerItemMil', 'sellPriceMil', 'profitPerItemMil', 'dailyProfitMil',
 		'daysToClear', 'dailyDemand', 'competingVolume'
@@ -43,11 +45,18 @@
 	// The "sold before" fields a run keeps per row, after the observed ones: the units of the type the linked
 	// characters sold at the destination in the last 90 days (POST /api/sold-before), null when none or unknown.
 	const SOLD_FIELDS = Object.freeze(['soldBeforeUnits']);
+	// The competition figures a run keeps per row, after the sold-before one, from the row's report (the copied
+	// quantity's; they do not depend on the quantity): our share of the destination's demand (1 / (1 + rivals)), the
+	// rivals (competing sellers), the re-prices expected over the horizon and what they cost per item, in millions
+	// (off revenue per item). Numbers or null, and tolerant: a page from before M2 leaves them out and the run
+	// saves null, like OBSERVED_FIELDS. The prediction entries carry the same four (PREDICTION_EXTRA_FIELDS).
+	const ROW_EXTRA_FIELDS = Object.freeze(['share', 'rivals', 'expectedRelists', 'relistCostPerItemMil']);
 	// What a saved prediction (the run's `predictions`, one per table row) keeps beside the recommendation (which
 	// already holds the PREDICTION_FIELDS, so they are not repeated): the factor-1 report's ROI, the share of the
-	// days considered that had trades, and the expected rivals, then the share of demand and the ROI at the listing
-	// price. The last two do not exist in a report yet (later milestones add them), so they save as null until then.
-	const PREDICTION_EXTRA_FIELDS = Object.freeze(['roi', 'activeDaysFraction', 'rivals', 'share', 'listRoi']);
+	// days considered that had trades, and the expected rivals, then the share of demand, the ROI at the listing
+	// price, the expected relists over the horizon and what they cost per item (in millions, off revenue). The ROI at
+	// the listing price does not exist in a report yet (a later milestone adds it), so it saves as null until then.
+	const PREDICTION_EXTRA_FIELDS = Object.freeze(['roi', 'activeDaysFraction', 'rivals', 'share', 'listRoi', 'relistCostPerItemMil', 'expectedRelists']);
 	// How many predictions a run keeps (lib/runs.js refuses more): every row of the table, not only the copied
 	// ones, and the export triage can leave a few thousand. Past the cap the rows the filters hid go first,
 	// so a huge table still saves and the rows that were shown are all there.
@@ -169,7 +178,7 @@
 	//     base is the factor-1 estimate (the recommendation), report the estimate for the quantity (the
 	//     same object at factor 1); a row without base falls back to report. A row keeps its report's
 	//     OBSERVED_FIELDS after the prediction fields, then its soldBefore ({units, ...} or null) as
-	//     SOLD_FIELDS.
+	//     SOLD_FIELDS, then its report's ROW_EXTRA_FIELDS (share, rivals, expected relists and their cost).
 	//   allRows: every row the table had at the copy, shown, filtered and stocked alike, {typeId, name,
 	//     isAlwaysShow, base, report}; they become `predictions`, with no market context (that stays keyed by
 	//     the copied rows). Left out, the copied rows are the table's rows.
@@ -199,7 +208,8 @@
 					recommendation: recommendationOf(base),
 					...Object.fromEntries(PREDICTION_FIELDS.map(key => [key, numOrNull(row.report[key])])),
 					...Object.fromEntries(OBSERVED_FIELDS.map(key => [key, numOrNull(row.report[key])])),
-					soldBeforeUnits: numOrNull(row.soldBefore ? row.soldBefore.units : null)
+					soldBeforeUnits: numOrNull(row.soldBefore ? row.soldBefore.units : null),
+					...Object.fromEntries(ROW_EXTRA_FIELDS.map(key => [key, numOrNull(row.report[key])]))
 				};
 			}),
 			totals: {
@@ -240,6 +250,7 @@
 		MAX_PREDICTIONS,
 		OBSERVED_FIELDS,
 		SOLD_FIELDS,
+		ROW_EXTRA_FIELDS,
 		STOP_REASONS,
 		CONFIG_FIELDS,
 		ROUTE_ID_FIELDS,
