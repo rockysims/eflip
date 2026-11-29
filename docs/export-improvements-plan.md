@@ -11,7 +11,9 @@ region history). Fuzzwork aggregates are used only to decide which types get a
 full report; no Fuzzwork figure is displayed or used in a displayed figure.
 (2026-11-25: the observed figures of Phase 2, items 14 to 16, come from the server's
 book logs, which are stored ESI market orders, so the principle holds. 2026-11-26: the
-"sold before" column of Phase 3, item 16, reads the user's own stored wallet transactions, ESI data too.)
+"sold before" column of Phase 3, item 16, reads the user's own stored wallet transactions, ESI data too.
+2026-11-29: the station re-check of Phase 3, item 1, tests Fuzzwork's rejects against the two station books, which are
+ESI orders, so Fuzzwork still only decides which types are looked at, and no Fuzzwork figure is displayed.)
 
 ## Phase 1 — fetch layer (`public/util.js`)
 
@@ -260,6 +262,19 @@ Fixtures are small hand-written order/history arrays.
 1. Replace the batch loop with: triage chunks of 25 enqueued at once; each
    type that passes triage (or is in the always-show list) enqueues its report
    task immediately; results are rendered as they arrive.
+   Second pass (2026-11-29, `docs/ui-decisions/2026-11-29--status--fuzzwork-rejects-are-re-tested-against-the-station-books.md`):
+   Fuzzwork's regional minimum prices rejected types whose station spread clears the floor, so
+   triage collects its rejects by reason (no source price, no destination price, negative spread,
+   slim margin) and, once the Fuzzwork triage and the two order books (`loadBooks`) are both done,
+   re-tests the last three in memory (no request): the cheapest sell order at the start station
+   against the cheapest at the end station. A destination price of at least the start price times
+   min ROI starts a report like any other; under it the type stays rejected; a type with start
+   sellers and no destination sellers is counted (`noDestSellers`) and not reported yet; a type with
+   no start sellers, or with no Fuzzwork source price, stays rejected. Fuzzwork stays the first pass
+   so rows stream in before the books have loaded; the station books are ESI data, so the principle
+   at the top holds. The progress line gains "station re-check: +N margin, M no destination
+   sellers" once it has run, and the run ends with one console line of the reject counts, the
+   re-check's and the candidate count.
 2. Controls at the top: start station and end station dropdowns (Jita, Amarr,
    Dodixie, Rens, Stacmon; default Jita → Amarr), Run, Stop, global default
    factor, "show filtered" toggle, "Copy orders" button. Progress line:
@@ -344,7 +359,8 @@ Fixtures are small hand-written order/history arrays.
     filters; "clear" removes every bound, the seeded ones included.
 13. **min ROI** Run input (left of Run, default 1.5, a number of at least 1,
     persisted): read when Run is pressed, like days to clear. It is the ROI
-    floor of triage (skip an item whose Fuzzwork margin is below it), of the
+    floor of triage (skip an item whose Fuzzwork margin is below it; the station re-check of
+    item 1 applies it to the station prices), of the
     book walk (`MIN_ROI` in the estimate config, also for a factored
     re-estimate) and of the saved run's config, and the report header says
     which one the run used. The ROI column's min follows the input until the

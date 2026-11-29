@@ -183,3 +183,22 @@ the blended rivals; the days-to-clear input's title and two CSS comments in expo
 note on the 2026-11-25 colour ruling. Left as is: the orders page's snapshot panel shows a dash
 beside "competing volume" for new runs (a later cleanup); a saved prediction is now about 500
 bytes, 3 MB at the cap. 624 tests.
+
+## P3.1 review and the first full run (Fable, 2026-11-29)
+
+Built by a sonnet agent, reviewed and merged: Fuzzwork's rejects are collected by reason, the
+station books re-test them once loaded (in memory), a type is reported once whichever pass sent it,
+Stop is honoured, the progress line and a console summary carry the counts, the progress line's
+tooltip defines the re-check. Full Jita → Amarr run from this worktree against the dev ledger,
+2 min 12 s, 616 rows shown and 4,307 filtered:
+
+    triage: 16,924 of 16,925 types; fuzz rejects: no src price 1,155, no dest price 2,723,
+    negative 3,029, slim 5,475; passed 4,542; station re-check: +376 margin, 7,044 slim,
+    471 no source sellers, 3,336 no destination sellers
+
+So the regional minimum had hidden 376 types whose station spread clears 1.5x (8 % more reports),
+and 3,336 types have Jita sellers and no Amarr sellers: far past the plan's 1,500, so P3.2 gates
+them on Fuzzwork's Domain aggregate (a buy order exists, no regional sell price below the source).
+The 16,924 of 16,925 is one type id listed twice by ESI's type list; P3.2 de-duplicates it. The top
+rows after M2 read sensibly: White Noise Generation Battery 10M/day at ROI 2.5 (6 units: 2.18/day ×
+share 0.621 × 5), Corelum C-Type Thermal Energized Membrane 9.5M/day with no rivals and no relists.

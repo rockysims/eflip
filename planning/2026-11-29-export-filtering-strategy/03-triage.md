@@ -31,10 +31,15 @@ Out of scope: dropping Fuzzwork, structure markets, the estimate.
 - Default: every candidate gets a report (the estimate falls back to the recent profitable-day
   average, else the ordinary price, for its sell price, and the walk, the filters and the floor
   apply as usual). Each costs one history request (24 h `/file` cache), a name and an m3 lookup.
-- Gate, only if P3.1's count on a Jita → Amarr run exceeds about 1,500: report only candidates
-  whose Fuzzwork Domain aggregate shows a buy order (`buy.orderCount > 0`), someone in the region
-  bidding for the type, and count the rest as `noDestSellersSkipped`. The threshold is Rocky's to
-  move; P3.1's count is written into notes.md first.
+- Gate (P3.1 counted 3,336 candidates on 2026-11-29, far past the 1,500 the plan set, so it
+  applies): report a candidate only when Fuzzwork's Domain aggregate, already fetched for triage,
+  shows demand and no cheaper regional supply: a buy order exists (`buy.orderCount > 0`, someone in
+  the region bidding for the type) and, where a regional sell price exists, it is not below the
+  source price (a type sold cheaper elsewhere in Domain is no export). The rest are counted as
+  `noDestSellersSkipped`; the progress line reads "3,336 no destination sellers (812 reported)" and
+  the console summary both figures. The threshold and the gate are Rocky's to move once the
+  reported count and the rows it yields are seen. The type list is de-duplicated first (the
+  2026-11-29 run counted 16,924 of 16,925: one id twice).
 - Docs: `docs/export-improvements-plan.md` Phase 3 item 1 (triage) and the principle paragraph
   (Fuzzwork remains triage-only; the station books are ESI data); ruling
   `2026-11-29--status--no-destination-sellers-is-not-a-reject.md`; README export section.
