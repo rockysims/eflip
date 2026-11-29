@@ -1,0 +1,96 @@
+# Export page: less pessimistic estimate — discovery notes
+
+Repo `eflip`, plan folder `planning/2026-11-29-export-filtering-strategy/`. Branch
+`claude/export-filtering-strategy-253d59`, fast-forwarded onto `origin/feature/export-rework`
+(51feeba) on 2026-11-29 before any analysis: the desktop app had cut it from `master`, 82 commits
+behind the live page. Planning started 2026-11-29.
+
+## Rocky's ask (2026-11-29)
+
+"Seems like we may be filtering excessively / too pessimistically. For example, it seems like
+recommended quantity (export.html) subtracts competition rather than assuming I'll compete with
+them for an equal share of the volume. Also revenue/item assumes an average sell price even if the
+real sell price is potentially much higher ... In a way its good to be cautious and look for the
+very best/surest/quickest ROI items to export but I have a hunch we're filtering out some good
+opportunities. Help me identify potential changes we could make that could help us identify more
+potentially profitable opportunities while still filtering out all the items that are clearly not
+good/profitable opportunities."
+
+## The live rules (public/estimate.js at 51feeba) and where each leans low
+
+| Figure | Rule | Lean |
+|---|---|---|
+| quantity | `H × demand − competing`; stock within 10 % above the sell price in full, dearer stock by rival weight | nothing is ahead of us at listing (sell price ≤ cheapest − 0.01), so "in full" says every near seller surely undercuts and sells their whole stock first, a 20-day-idle one included |
+| days to clear | `(quantity + competing) ÷ demand` | the same assumption again; halves daily profit on busy items |
+| "too much competition" | `rivals + 1 > ROI and daily profit < 3M × rivals` | a third charge, by a heuristic with no model |
+| revenue/item | `min(cheapest − 0.01, mean of the last 5 profitable days' capped highs) × (1 − 10.4 %)` | the mean lags when cheap stock just sold out; but see the ledger below |
+| fees | 8 % sales tax + 2.4 % listing | Grant's ledger implies 3.75 % tax; revenue understated ~4.7 %, so a true 1.5x shows as 1.43x |
+| triage | Fuzzwork regional `sell.min` both ends; no destination price = skipped | no Amarr sellers never gets a report though the estimate values it from history; a cheap order elsewhere in Domain fails the margin test |
+| active days | column default min 0.2 | hides items selling < 6 of 30 days; daily profit already prices slowness |
+| min ROI 1.5 | Run input | with 10 % haul and 10.4 % fees it needs a raw spread of 1.84x (1.76x after the fee fix); Rocky's lever |
+
+Not pessimistic: the demand model (missing days count 0, buy-order days excluded, profitable-day
+gating, recency half-life 30 d), the ordinary-price buckets, the 10 % hauling reward (below).
+
+## Ledger measurements (this Mac, worktree inventory-ui-updates-0ad212, read 2026-11-29)
+
+- Characters: 2119856536 (Grant) has 122 sells at Amarr 60008494 and the tax, broker and courier
+  rows; 95379857 (Ivan) has 99 buys at Jita and no sells.
+- Implied sales tax, `transaction_tax` ÷ gross on same-second single-sell pairs (n = 118): median
+  3.75 %, min 2.1 %, max 7.5 % (the tails are pairing noise). The estimate assumes 8 %.
+- Courier contracts: every finished one paid reward = 10 % of collateral (21M/210M, 26M/260M,
+  14M/140M). `HAULING_REWARD_FRACTION = 0.10` matches reality; no change.
+- Broker fees: 274 `brokers_fee` rows for 122 sells, 1.16 B in all (relists). Material; outside
+  the estimate for now (plan decision 3); M5 reports the realized relist share per unit.
+- Realized price against regional history, 54 sells with same-day Domain history here (56 types
+  have no history on this Mac, 12 sales fell on days without a row):
+
+  | realized ÷ | median | p25 | p75 |
+  |---|---|---|---|
+  | same-day highest | 1.000 | 1.000 | 1.000 |
+  | same-day average | 1.000 | 1.000 | 1.031 |
+  | trailing 5-day mean high | 0.890 | 0.822 | 0.956 |
+  | 90-day ordinary price | 1.004 | 0.917 | 1.501 |
+  | max(ordinary, 5-day mean high) | 0.847 | 0.746 | 0.912 |
+
+  Reading: his sale is usually the day's top price (thin markets), and he gets less than the
+  recent mean high, not more. So the revenue cap is not obviously too low. Caveat, survivorship:
+  these are items the current filter liked, sold after undercut fights. The arbiter is the
+  insights page's calibration ("Prediction against what happened") on the live machine, and M5.
+- Saved runs: none on this Mac (`data/runs` empty); they live on the live machine.
+
+## Rocky's answers (2026-11-29, every default accepted)
+
+1. Priority: both more items passing and bigger quantities, in the order fees, competition,
+   triage, revenue upside, active days.
+2. Competition: "yes I undercut" → the share model.
+3. Fee rates from the ledger: yes, "keep in mind its the most recent rate that should be used
+   (not the average)".
+4. Revenue: information first; the cap changes only after the backtest. Asked where to check
+   realized vs predicted: insights.html, section "Prediction against what happened".
+5. Triage: pass no-destination-price items through; the station-book re-check after a count.
+6. Active days: "drop to 0.1 but keep it".
+7. Backtest: the agent writes it, Rocky runs it on the live machine.
+8. Process: a plan here, phases fast-forwarded to `feature/export-rework` after green gates, fees
+   first.
+
+## Rough edges (agent, 2026-11-29; resolutions in plan.md)
+
+1. Rivals and days to clear were circular for the share: the observed rivals used days to clear,
+   which needs the share. Resolved by measuring rivals over the Run horizon (decision 1).
+2. "Stock at or below our price" is always zero by construction, so the share model subtracts
+   nothing; the comment in the estimate must say why, or a reader will think it was forgotten.
+3. Relist fees: real and large, but a function of how often we re-price. Out of the estimate
+   until M5 measures the realized share per unit (decision 3).
+4. A saved run keeps only the copied rows (`qty ≥ 1`) with 20 orders a side of context; a
+   backtest of rejected rows needs every row's prediction saved (decision 7). Runs before P5.1
+   lands can score copied rows only.
+5. The pass-through of no-destination-seller types may be thousands (Jita lists far more types
+   than Amarr), each needing a history request (24 h cache); P3.1 counts before P3.2 commits.
+6. `PREDICTION_FIELDS` in `export-persist.js` is validated as number-or-null and required; new
+   fields go in a tolerant list (like `OBSERVED_FIELDS`) so older files and pages still validate;
+   `competingVolume` stays accepted and is written as null.
+7. Column defaults are seeded once (`colFiltersSeeded`); a default change needs a versioned
+   re-seed that moves only an untouched old value.
+8. `git reset --hard` is refused by the desktop app's auto-mode classifier; `git merge --ff-only`
+   does the branch move.
