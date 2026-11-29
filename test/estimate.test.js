@@ -31,15 +31,24 @@ const weightTotal = (() => {
 const approx = (actual, expected, eps = 1e-6) => assert.ok(Math.abs(actual - expected) <= eps, `${actual} !== ${expected} (±${eps})`);
 
 // Base scenario: 30 full days at 10M, 10 units/day => dailyDemand 10.
-// Dest best 9M => sellPrice 9M - 0.01. Band edge = 9.9M.
+// Dest best 9M => sellPrice 9M - 0.01; every order is within the 75% supply band (edge 15.75M).
 const baseDays = () => flatHistory(1, 30, 10 * M, 10);
 const baseDest = () => [
 	sellOrder(9 * M, 3),
-	sellOrder(9.8 * M, 4), // inside the 10% band
-	sellOrder(10 * M, 5, 60 * 24) // outside the 10% band, and 60 days idle so it carries no rival weight
+	sellOrder(9.8 * M, 4),
+	sellOrder(10 * M, 5, 60 * 24) // 60 days idle, so it carries no rival weight
 ];
 const SELL_PRICE = 9 * M - 0.01;
-const REVENUE_PER_ITEM = SELL_PRICE * (1 - defaultConfig.SELL_TAX);
+// the two orders touched 2 days ago count 0.75^2 each: 1.125 rivals, a share of 1 / 2.125 = 0.47, so the
+// cap is 10/day x 0.47 x 5 days = 23.5 => 23 units
+const BASE_RIVALS = 2 * 0.75 * 0.75;
+const BASE_SHARE = 1 / (1 + BASE_RIVALS);
+const REVENUE_BEFORE_RELISTS = SELL_PRICE * (1 - defaultConfig.SELL_TAX);
+// each rival re-prices about once a day, each answered by one relist over the 5-day horizon: 5.625 relists at
+// the default listing fee rate on half the stock = 5.625 x 2.4% x 9M x 0.5 = 0.61M
+const BASE_RELISTS = BASE_RIVALS * defaultConfig.REPRICES_PER_RIVAL_PER_DAY * defaultConfig.DAYS_TO_COMPLETE;
+const RELIST_PER_ITEM = BASE_RELISTS * defaultConfig.RELIST_FEE_RATE * SELL_PRICE * defaultConfig.RELIST_REMAINING_FRACTION;
+const REVENUE_PER_ITEM = REVENUE_BEFORE_RELISTS - RELIST_PER_ITEM;
 
 test('getOrdinaryPrice returns dominant bucket price; null for no days', () => {
 	assert.equal(getOrdinaryPrice([]), null);
@@ -92,12 +101,19 @@ test('full window of constant volume gives dailyDemand equal to that volume', ()
 	assert.equal(report.activeDaysFraction, 1);
 });
 
-test('competing volume counts only dest orders within the band', () => {
+test('listed stock is not subtracted: the cap follows the rivals, not the units they list', () => {
+	// the sell price is at most the cheapest listing - 0.01, so no listed unit is ahead of ours; only each
+	// seller's chance of undercutting us counts. Ten times the units on the same orders give the same cap.
 	const report = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW });
-	assert.equal(report.competingVolume, 7);
-
-	const wider = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW, config: { COMPETE_BAND: 0.2 } });
-	assert.equal(wider.competingVolume, 12);
+	const deep = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest().map(o => ({ ...o, volume_remain: o.volume_remain * 10 })), destDays: baseDays(), now: NOW });
+	assert.equal(report.horizonVolume, 23);
+	assert.equal(deep.horizonVolume, report.horizonVolume);
+	assert.equal(deep.volume, report.volume);
+	assert.equal(deep.rivals, report.rivals);
+	assert.equal(deep.daysToClear, report.daysToClear);
+	assert.ok(deep.daysOfSupply > report.daysOfSupply, 'days of supply still counts the listed stock');
+	assert.ok(!('competingVolume' in report));
+	assert.ok(!('COMPETE_BAND' in defaultConfig), 'no competing band is read any more');
 });
 
 test('days of supply counts dest orders within SUPPLY_BAND of sellPrice; null without demand or sellPrice', () => {
@@ -113,49 +129,56 @@ test('days of supply counts dest orders within SUPPLY_BAND of sellPrice; null wi
 	assert.equal(noSellPrice.daysOfSupply, null);
 });
 
-test('buy cap without overhang = demand * horizon - competing volume', () => {
+test('buy cap = demand x share x horizon, walked up the source book', () => {
+	// demand 10/day x share 1 / (1 + 1.125 rivals) x 5 days = 23.5 => 23 units (demand minus listed stock gave 43)
 	const report = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW });
-	assert.equal(report.volume, 10 * 5 - 7);
+	assert.equal(report.rivals, 1.13);
+	assert.equal(report.share, 0.471);
+	assert.equal(report.volume, Math.floor(10 * BASE_SHARE * 5));
+	assert.equal(report.volume, 23);
 	assert.equal(report.stopReason, 'horizon');
-	assert.equal(report.horizonVolume, 43);
+	assert.equal(report.horizonVolume, 23);
+	assert.equal(report.daysToClear, 4.89); // 23 / (10 x 0.47): the cap bound, so just under the horizon
 	assert.equal(report.stopPriceMil, null);
 	assert.equal(report.stopRoi, null);
 	assert.equal(report.floored, false);
 });
 
-test('buy cap with overhang >= horizon demand => 1 unit shown, filtered as nothing to buy', () => {
-	const report = computeItemReport({
-		srcOrders: [sellOrder(1 * M, 1000)],
-		destOrders: [sellOrder(9 * M, 60)],
-		destDays: baseDays(),
-		now: NOW
-	});
-	// the walk buys 0 (cap 0), so the figures are for 1 unit from the cheapest source order
+test('a cap under one unit (slow demand split among many rivals) => 1 unit shown, filtered as nothing to buy', () => {
+	// 1/day of demand and five sellers who touched their orders just now at 12M (in band; the sell price is the
+	// history's 10M): share 1/6, cap 1 x 1/6 x 5 = 0.83, so the walk buys 0 and the figures are for 1 unit
+	const destOrders = [1, 2, 3, 4, 5].map(() => sellOrder(12 * M, 10, 0));
+	const report = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders, destDays: flatHistory(1, 30, 10 * M, 1), now: NOW });
+	assert.equal(report.rivals, 5);
+	assert.equal(report.share, 0.167);
 	assert.equal(report.volume, 1);
 	assert.equal(report.floored, true);
 	assert.equal(report.stopReason, 'horizon');
 	assert.equal(report.horizonVolume, 0);
-	assert.equal(report.competingVolume, 60);
+	assert.equal(report.sellPriceMil, 10);
 	assert.equal(report.costPerItemMil, 1.1);
-	assert.equal(report.revenuePerItemMil, 8.06);
-	assert.equal(report.roi, 7.33);
-	assert.equal(report.daysToClear, 6.1); // (1 + 60) / 10
-	assert.equal(report.dailyProfitMil, Number(roundMils((REVENUE_PER_ITEM - 1.1 * M) / 6.1)));
+	// 10M less 10.4% tax and listing fee, less 5 rivals x 5 days = 25 relists x 2.4% x 10M x half the stock (3M)
+	assert.equal(report.expectedRelists, 25);
+	assert.equal(report.relistCostPerItemMil, 3);
+	assert.equal(report.revenuePerItemMil, 5.96);
+	assert.equal(report.roi, 5.42);
+	assert.equal(report.daysToClear, 6); // 1 unit / (1/day x 1/6)
+	assert.equal(report.dailyProfitMil, 0.81); // (5.96M - 1.1M) / 6, truncated
 	assert.equal(report.filteredReason, 'nothing to buy');
 });
 
 test('ROI floor on the cheapest order: 1 unit shown, filtered as nothing to buy', () => {
-	// 8M returns REVENUE_PER_ITEM / 8.8M = 0.916x, below MIN_ROI, so the walk buys nothing
+	// 8M returns REVENUE_PER_ITEM / 8.8M = 0.85x, below MIN_ROI, so the walk buys nothing
 	const report = computeItemReport({ srcOrders: [sellOrder(8 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW });
 	assert.equal(report.volume, 1);
 	assert.equal(report.floored, true);
 	assert.equal(report.stopReason, 'roi');
 	assert.equal(report.stopPriceMil, 8);
-	assert.equal(report.stopRoi, 0.92);
-	assert.equal(report.horizonVolume, 43);
+	assert.equal(report.stopRoi, 0.85);
+	assert.equal(report.horizonVolume, 23);
 	assert.equal(report.costPerItemMil, 8.8);
-	assert.equal(report.roi, 0.92);
-	assert.equal(report.daysToClear, 0.8); // (1 + 7) / 10
+	assert.equal(report.roi, 0.85);
+	assert.equal(report.daysToClear, 0.21); // 1 / (10 x 0.47)
 	assert.equal(report.filteredReason, 'nothing to buy');
 	// the figures are below the ROI floor; that is the page's ROI column filter to flag, not limitBreaches's
 	assert.ok(report.roi < defaultConfig.MIN_ROI);
@@ -189,19 +212,20 @@ test('nothing is floored without a sell price to value the unit at, or when the 
 });
 
 test('marginal ROI stop walks only the cheap orders; caller orders are not mutated', () => {
-	// ROI vs ~8.06M revenue: 1M -> 7.3, 4M -> 1.83, 6M -> 1.22 (< 1.5, stop)
+	// ROI vs ~7.46M revenue (after the relists): 1M -> 6.8, 4M -> 1.69, 6M -> 1.13 (< 1.5, stop); the cap is 23
 	const srcOrders = [sellOrder(6 * M, 10), sellOrder(1 * M, 10), sellOrder(4 * M, 10)];
 	const report = computeItemReport({ srcOrders, destOrders: baseDest(), destDays: baseDays(), now: NOW });
 	assert.equal(report.volume, 20);
+	assert.equal(report.stopReason, 'roi');
 	assert.deepEqual(srcOrders.map(o => o.volume_remain), [10, 10, 10]);
 
-	// daysToClear = (20 + 7) / 10
-	assert.equal(report.daysToClear, 2.7);
+	// daysToClear = 20 / (10 x 0.47)
+	assert.equal(report.daysToClear, 4.25);
 
 	const cost = 10 * 1 * M * 1.1 + 10 * 4 * M * 1.1;
 	const revenue = 20 * REVENUE_PER_ITEM;
 	const profit = revenue - cost;
-	assert.equal(report.dailyProfitMil, Number(roundMils(profit / 2.7)));
+	assert.equal(report.dailyProfitMil, Number(roundMils(profit / (20 / (10 * BASE_SHARE)))));
 	assert.equal(report.roi, Math.round(revenue / cost * 100) / 100);
 	assert.equal(report.costPerItemMil, Number(roundMils(Math.ceil(cost / 20), 3)));
 	assert.equal(report.revenuePerItemMil, Number(roundMils(Math.floor(revenue / 20), 3)));
@@ -231,22 +255,22 @@ test('COST_LIMIT caps the spend', () => {
 		config: { COST_LIMIT: 10 * M }
 	});
 	// Budget is tracked on cost incl. hauling (1.1M/unit) but units are sized
-	// by order price, as in the old code: day 1 buys 8 (8.8M), day 2 buys 1.
+	// by order price, as in the old code: day 1 buys 4 (4.4M), day 2 buys 5 (9.9M), day 3 cannot afford one.
 	assert.equal(report.volume, 9);
 	assert.equal(report.stopReason, 'cost');
 	assert.equal(report.stopPriceMil, 1);
 });
 
 test('ROI floor stops the walk and reports the order it stopped at', () => {
-	// 1M clears the floor; the 8M order returns REVENUE_PER_ITEM / 8.8M = 0.916x, below MIN_ROI
+	// 1M clears the floor; the 8M order returns REVENUE_PER_ITEM / 8.8M = 0.85x, below MIN_ROI
 	const srcOrders = [sellOrder(1 * M, 10), sellOrder(8 * M, 1000)];
 	const report = computeItemReport({ srcOrders, destOrders: baseDest(), destDays: baseDays(), now: NOW });
 	assert.equal(report.volume, 10);
 	assert.equal(report.stopReason, 'roi');
 	assert.equal(report.stopPriceMil, 8);
 	assert.equal(report.stopRoi, Math.round(REVENUE_PER_ITEM / (8 * M * 1.1) * 100) / 100);
-	assert.equal(report.stopRoi, 0.92);
-	assert.equal(report.horizonVolume, 43);
+	assert.equal(report.stopRoi, 0.85);
+	assert.equal(report.horizonVolume, 23);
 });
 
 test('source book running out is reported, unless it ran out exactly at the cap', () => {
@@ -255,16 +279,16 @@ test('source book running out is reported, unless it ran out exactly at the cap'
 	assert.equal(short.stopReason, 'book');
 	assert.equal(short.stopPriceMil, null);
 	assert.equal(short.stopRoi, null);
-	assert.equal(short.horizonVolume, 43);
+	assert.equal(short.horizonVolume, 23);
 
-	// 43 is exactly the cap: the cap wins
-	const exact = computeItemReport({ srcOrders: [sellOrder(1 * M, 43)], destOrders: baseDest(), destDays: baseDays(), now: NOW });
-	assert.equal(exact.volume, 43);
+	// 23 is exactly the cap: the cap wins
+	const exact = computeItemReport({ srcOrders: [sellOrder(1 * M, 23)], destOrders: baseDest(), destDays: baseDays(), now: NOW });
+	assert.equal(exact.volume, 23);
 	assert.equal(exact.stopReason, 'horizon');
 });
 
 test('target volume walks the source book to the target, past the ROI floor', () => {
-	// the 8M order returns 0.916x, below MIN_ROI, so the recommendation stops at the 10 cheap units
+	// the 8M order returns 0.85x, below MIN_ROI, so the recommendation stops at the 10 cheap units
 	const srcOrders = [sellOrder(1 * M, 10), sellOrder(8 * M, 1000)];
 	const recommended = computeItemReport({ srcOrders, destOrders: baseDest(), destDays: baseDays(), now: NOW });
 	assert.equal(recommended.volume, 10);
@@ -275,11 +299,11 @@ test('target volume walks the source book to the target, past the ROI floor', ()
 	assert.equal(report.volume, 30);
 	assert.equal(report.stopReason, 'target');
 	assert.equal(report.targetVolume, 30);
-	assert.equal(report.horizonVolume, 43); // the demand cap is still reported
+	assert.equal(report.horizonVolume, 23); // the demand cap is still reported
 	assert.equal(report.stopPriceMil, null);
 	assert.equal(report.stopRoi, null);
 	assert.equal(report.costPerItemMil, 6.23); // (10 x 1.1M + 20 x 8.8M) / 30 = 6.233M
-	assert.equal(report.roi, 1.29);
+	assert.equal(report.roi, 1.2); // 30 x 7.46M / 187M
 	assert.equal(report.roi < defaultConfig.MIN_ROI, true);
 	assert.equal(report.filteredReason, null); // a slim ROI is the page's column filter now, not the estimate's; the page keeps the recommendation's filtered state anyway
 	assert.deepEqual(srcOrders.map(o => o.volume_remain), [10, 1000]);
@@ -288,7 +312,7 @@ test('target volume walks the source book to the target, past the ROI floor', ()
 test('a target below the recommendation buys only the cheapest units', () => {
 	const srcOrders = [sellOrder(1 * M, 10), sellOrder(2 * M, 100)];
 	const recommended = computeItemReport({ srcOrders, destOrders: baseDest(), destDays: baseDays(), now: NOW });
-	assert.equal(recommended.volume, 43);
+	assert.equal(recommended.volume, 23);
 	assert.ok(recommended.costPerItemMil > 1.1);
 
 	const report = computeItemReport({ srcOrders, destOrders: baseDest(), destDays: baseDays(), now: NOW, targetVolume: 5 });
@@ -313,7 +337,7 @@ test('a target under the spend cap reports the cap', () => {
 		targetVolume: 20,
 		config: { COST_LIMIT: 10 * M }
 	});
-	assert.equal(report.volume, 9); // same arithmetic as the COST_LIMIT test above
+	assert.equal(report.volume, 9); // as the COST_LIMIT test above: 4 a day for two days (8.8M), then 1 more fits
 	assert.equal(report.stopReason, 'cost');
 	assert.equal(report.stopPriceMil, 1);
 });
@@ -340,7 +364,7 @@ test('a loss keeps its digits: negative mils are not cut to -0', () => {
 test('always-show ignores the ROI stop but still respects the cap, and bypasses filters', () => {
 	const srcOrders = [sellOrder(6 * M, 10), sellOrder(1 * M, 10), sellOrder(4 * M, 10), sellOrder(7 * M, 100)];
 	const report = computeItemReport({ srcOrders, destOrders: baseDest(), destDays: baseDays(), now: NOW, config: { isAlwaysShow: true } });
-	assert.equal(report.volume, 43);
+	assert.equal(report.volume, 23);
 	assert.equal(report.stopReason, 'horizon');
 	assert.equal(report.filteredReason, null);
 	assert.equal(applyFilters({ volume: 0, dailyProfitMil: 0 }, { isAlwaysShow: true }), null);
@@ -402,9 +426,13 @@ test('applyFilters reasons', () => {
 	assert.equal(applyFilters({ ...ok, dailyProfitMil: 2, daysSinceSellerUpdate: 0.5 }, {}), null);
 	assert.equal(applyFilters({ ...ok, dailyProfitMil: 2, daysSinceSellerUpdate: 0.01, daysSinceInBandSellerUpdate: 0.01 }, {}), null);
 	assert.equal(applyFilters({ ...ok, dailyProfitMil: 2, daysSinceSellerUpdate: 1.01 }, {}), null);
-	// 5 sellers updated 2 days ago => adjusted 4.55; 5.55 > ROI 3 and dailyProfit 10 < 13.65
-	assert.equal(applyFilters({ ...ok, revenuePerItemMil: 3, dailyProfitMil: 10, activeSellers: 5, daysSinceSellerUpdate: 2, rivals: 5 }, {}), 'too much competition');
+	// many rivals beside a thin ROI and daily profit filter nothing: the share already lowered the quantity and
+	// the daily profit, and the relists the revenue (the old rule hid this row: 5 + 1 > ROI 3 and 10 < 3 x 5)
+	assert.equal(applyFilters({ ...ok, revenuePerItemMil: 3, dailyProfitMil: 10, activeSellers: 5, daysSinceSellerUpdate: 2, rivals: 5 }, {}), null);
+	assert.equal(applyFilters({ ...ok, revenuePerItemMil: 1.1, dailyProfitMil: 0.1, rivals: 50 }, {}), null);
 	assert.equal(applyFilters({ ...ok, revenuePerItemMil: 3, dailyProfitMil: 20, activeSellers: 5, daysSinceSellerUpdate: 2 }, {}), null);
+	// what is left: no report, nothing to buy (a floored unit) and not profitable (nothing to show a unit of)
+	assert.equal(applyFilters({ ...ok, floored: true, rivals: 50 }, {}), 'nothing to buy');
 	// every reason is bypassed for always-show
 	assert.equal(applyFilters({ ...ok, activeDaysFraction: 0 }, { isAlwaysShow: true }), null);
 });
@@ -430,8 +458,9 @@ test('limitBreaches names the fields that break a limit', () => {
 	const { daysSinceInBandSellerUpdate, ...noInBand } = healthy;
 	assert.deepEqual(limitBreaches({ ...noInBand, daysSinceSellerUpdate: 0.01 }, {}), []);
 
-	// too much competition: 5 rivals, ROI 3, daily profit 10 (the case applyFilters names above)
-	assert.deepEqual(limitBreaches({ ...healthy, revenuePerItemMil: 3, costPerItemMil: 1, dailyProfitMil: 10, rivals: 5 }, {}), ['rivals']);
+	// rivals are never a breach, however many beside however thin a profit (the case the old competition rule named)
+	assert.deepEqual(limitBreaches({ ...healthy, revenuePerItemMil: 3, costPerItemMil: 1, dailyProfitMil: 10, rivals: 5 }, {}), []);
+	assert.deepEqual(limitBreaches({ ...healthy, revenuePerItemMil: 1.1, costPerItemMil: 1, dailyProfitMil: 0.1, rivals: 50 }, {}), []);
 
 	// the horizon is the config's: the same days to clear is fine against a longer one
 	assert.deepEqual(limitBreaches({ ...healthy, daysToClear: 9 }, { DAYS_TO_COMPLETE: 10 }), []);
@@ -484,10 +513,10 @@ test('regression: realistic fixture produces the full report shape', () => {
 	// the observed-figure fields: all at their no-observation values here (see the 'observed' tests below)
 	const OBSERVED_KEYS = ['observedFractionEvents', 'observedFractionVolume', 'dailyDemandModel', 'dailyDemandObserved', 'rivalsModel', 'rivalsObserved', 'avgDaysIdle', 'avgDaysIdleCensored', 'stockTrendPerDay', 'observedCoverage'];
 	const CONTEXT_KEYS = ['activeDays', 'supplyVolume', 'sellPriceMil', 'srcBestSellPriceMil', 'destBestSellPriceMil', 'destBestBuyPriceMil', 'destSellOrderCount', 'stopReason', 'stopPriceMil', 'stopRoi', 'horizonVolume', 'targetVolume', 'floored', ...OBSERVED_KEYS];
+	assert.ok(!('competingVolume' in report), 'the share replaced the stock subtraction');
 	assert.deepEqual(Object.keys(report).sort(), [
 		'activeDaysFraction',
 		'activeSellers',
-		'competingVolume',
 		'costPerItemMil',
 		'dailyDemand',
 		'dailyProfitMil',
@@ -495,11 +524,14 @@ test('regression: realistic fixture produces the full report shape', () => {
 		'daysSinceInBandSellerUpdate',
 		'daysSinceSellerUpdate',
 		'daysToClear',
+		'expectedRelists',
 		'filteredReason',
 		'profitPerItemMil',
+		'relistCostPerItemMil',
 		'revenuePerItemMil',
 		'roi',
 		'rivals',
+		'share',
 		'volume',
 		...CONTEXT_KEYS
 	].sort());
@@ -523,10 +555,10 @@ test('regression: realistic fixture produces the full report shape', () => {
 		destBestSellPriceMil: 24.5,
 		destBestBuyPriceMil: 15,
 		destSellOrderCount: 3,
-		stopReason: 'horizon', // the demand cap (5) bound the volume, not the book or the ROI floor
+		stopReason: 'horizon', // the demand cap (6) bound the volume, not the book or the ROI floor
 		stopPriceMil: null,
 		stopRoi: null,
-		horizonVolume: 5,
+		horizonVolume: 6,
 		targetVolume: null,
 		floored: false,
 		observedFractionEvents: 0,
@@ -542,17 +574,19 @@ test('regression: realistic fixture produces the full report shape', () => {
 	});
 
 	assert.deepEqual(report, {
-		// demand 2.83/day * 5 days - 9 competing => cap 5, all from the 9.8M order
-		volume: 5,
-		costPerItemMil: 10.78,
-		revenuePerItemMil: 21.95,
-		profitPerItemMil: 11.17,
-		roi: 2.04,
-		dailyProfitMil: 11.2, // 55.85 / 4.97
-		daysToClear: 4.97, // (5 + 9.08) / 2.83
+		// demand 2.83/day x share 0.443 x 5 days => cap 6.28: 5 from the 9.8M order and 1 from the 10.2M one
+		volume: 6,
+		costPerItemMil: 10.85, // (5 x 10.78M + 11.22M) / 6
+		revenuePerItemMil: 20.1, // 24.49M x (1 - 10.4%) - 1.85M relists = 20.107M, truncated
+		profitPerItemMil: 9.25,
+		roi: 1.85,
+		dailyProfitMil: 11.6, // 55.52 / 4.77
+		daysToClear: 4.77, // 6 / (2.83 x 0.443)
 		daysOfSupply: 6.7, // 19 within 75% of sellPrice (31.0M is inside) / ~2.834
-		competingVolume: 9.08, // 24.5M x6 and 26.0M x3 within 10% of 24.5M - 0.01, plus 31.0M x10 at its rival weight 0.75^16.7
 		rivals: 1.26, // 0.75^1.25 + 0.75^2.08 + 0.75^16.7 (all within the 75% band)
+		share: 0.443, // 1 / (1 + 1.2554)
+		relistCostPerItemMil: 1.84, // 6.277 relists x 2.4% x 24.49M x half the stock = 1.845M, truncated
+		expectedRelists: 6.28, // 1.2554 rivals x 1 a day x 5 days
 		dailyDemand: 2.83,
 		activeSellers: 2,
 		daysSinceSellerUpdate: 1.25,
@@ -702,15 +736,21 @@ test('rivals: recency decays 0.75 per idle day, proximity falls as 1/multiple^2 
 	}
 });
 
-test('out-of-band stock counts toward competing volume only by its rival weight', () => {
-	// best dest order 1M x 3 (fresh): in the 10% band => counts fully.
-	// 3.5M x 100 fresh: outside the band, weight 0.25 => 25 units.
-	const destOrders = [sellOrder(1 * M, 3, 0), sellOrder(3.5 * M, 100, 0)];
-	const report = computeItemReport({ srcOrders: [sellOrder(0.1 * M, 1000)], destOrders, destDays: baseDays(), now: NOW });
-	assert.equal(report.competingVolume, 28);
-	// the same 100 units twelve days idle contribute ~0.25 * 0.75^12 * 100 = 0.79
-	const stale = computeItemReport({ srcOrders: [sellOrder(0.1 * M, 1000)], destOrders: [sellOrder(1 * M, 3, 0), sellOrder(3.5 * M, 100, 12 * 24)], destDays: baseDays(), now: NOW });
-	approx(stale.competingVolume, 3.79, 0.02);
+test('an out-of-band seller cuts the share only by its rival weight, whatever it lists', () => {
+	// best dest order 1M (fresh, in band) counts 1; 3.5M fresh is twice the band edge (1.75M), weight 0.25:
+	// 1.25 rivals, share 1 / 2.25, cap 10 x 0.444 x 5 = 22.2 => 22
+	const run = (outVolume, outHoursAgo) => computeItemReport({ srcOrders: [sellOrder(0.1 * M, 1000)], destOrders: [sellOrder(1 * M, 3, 0), sellOrder(3.5 * M, outVolume, outHoursAgo)], destDays: baseDays(), now: NOW });
+	const report = run(100, 0);
+	assert.equal(report.rivals, 1.25);
+	assert.equal(report.share, 0.444);
+	assert.equal(report.horizonVolume, 22);
+	// its units do not count: a hundred times as many leave the same cap
+	assert.equal(run(10000, 0).horizonVolume, 22);
+	// twelve days idle it adds only 0.25 x 0.75^12 = 0.008: share 0.498, cap 24.9 => 24
+	const stale = run(100, 12 * 24);
+	approx(stale.rivals, 1.01, 0.001);
+	assert.equal(stale.share, 0.498);
+	assert.equal(stale.horizonVolume, 24);
 });
 
 // ---- typicalOrdersPerDay
@@ -777,18 +817,22 @@ const withFractions = (events, volume, over = {}) => {
 };
 const baseReport = (observed) => computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW, observed });
 
-test('observed, fully covered: demand is the observed fills, the cap follows, rivals are undercuts x days to clear', () => {
+test('observed, fully covered: demand is the observed fills, rivals are the undercutting sellers, the cap is demand x share x horizon', () => {
 	const report = baseReport(observedOf());
 	assert.equal(report.dailyDemand, 20);
 	assert.equal(report.dailyDemandObserved, 20);
 	assert.equal(report.dailyDemandModel, 10);
-	assert.equal(report.horizonVolume, 20 * 5 - 7, 'the demand cap is observed demand x horizon - competing');
-	assert.equal(report.volume, 93, 'against 1000 units on the book');
-	assert.equal(report.stopReason, 'horizon');
-	assert.equal(report.daysToClear, 5); // (93 + 7) / 20
-	assert.equal(report.rivalsObserved, 2 * report.daysToClear);
+	// 2 undercuts a day from rivals who each re-price once a day: 2 rivals, known before the walk
+	assert.equal(report.rivalsObserved, 2 / defaultConfig.REPRICES_PER_RIVAL_PER_DAY);
 	assert.equal(report.rivals, report.rivalsObserved);
-	assert.equal(report.rivals, 10);
+	assert.equal(report.rivals, 2);
+	assert.equal(report.share, 0.333); // 1 / 3
+	// ...and each undercut over the 5-day horizon is answered by a relist
+	assert.equal(report.expectedRelists, 10);
+	assert.equal(report.horizonVolume, 33, 'the demand cap is observed demand x share x horizon: 20 x 1/3 x 5 = 33.3');
+	assert.equal(report.volume, 33, 'against 1000 units on the book');
+	assert.equal(report.stopReason, 'horizon');
+	assert.equal(report.daysToClear, 4.95); // 33 / (20 x 1/3)
 	assert.equal(report.rivalsModel, baseReport(null).rivals, 'the model figure is what no observation gives');
 	assert.equal(report.observedFractionEvents, 1);
 	assert.equal(report.observedFractionVolume, 1);
@@ -796,10 +840,12 @@ test('observed, fully covered: demand is the observed fills, the cap follows, ri
 	assert.equal(report.avgDaysIdleCensored, false);
 	assert.equal(report.stockTrendPerDay, -3);
 	assert.deepEqual(report.observedCoverage, observedOf().coverage);
-	// everything downstream follows the blended demand: days of supply and daily profit
+	// everything downstream follows the blended figures: days of supply and daily profit
 	assert.equal(report.daysOfSupply, 0.6); // 12 units listed within the band / 20 a day
-	approx(report.dailyProfitMil, report.profitPerItemMil * 93 / 5, 1.5); // profit over max(days to clear, 1), roundNonZero truncating
+	approx(report.dailyProfitMil, report.profitPerItemMil * 33 / 4.95, 1.5); // profit over max(days to clear, 1), roundNonZero truncating
+	// the doubled demand outweighs the extra rival; the 10 relists (against the model's 5.6) cost revenue per item
 	assert.ok(report.dailyProfitMil > baseReport(null).dailyProfitMil);
+	assert.ok(report.revenuePerItemMil < baseReport(null).revenuePerItemMil);
 });
 
 test('observed at half coverage: the midpoint of the observed and the model figures', () => {
@@ -811,12 +857,15 @@ test('observed at half coverage: the midpoint of the observed and the model figu
 	assert.equal(half.dailyDemandObserved, 20);
 	assert.equal(half.observedFractionEvents, 0.5);
 	assert.equal(half.observedFractionVolume, 0.5);
-	assert.equal(half.horizonVolume, 15 * 5 - 7);
-	assert.equal(half.daysToClear, round2Of((half.volume + 7) / 15));
-	// rivals: observed = 2/day x days to clear; the model sum is untouched by the observation
+	// rivals: observed = 2 undercuts a day / 1 a day per rival; the model sum is untouched by the observation
 	approx(half.rivalsModel, model.rivals, 0.011);
-	approx(half.rivalsObserved, 2 * (half.volume + 7) / 15, 0.011);
+	assert.equal(half.rivalsObserved, 2);
 	approx(half.rivals, 0.5 * half.rivalsObserved + 0.5 * half.rivalsModel, 0.011);
+	// 1.5625 rivals: share 1 / 2.5625, cap 15 x 0.39 x 5 = 29.3
+	const halfShare = 1 / (1 + 0.5 * 2 + 0.5 * BASE_RIVALS);
+	assert.equal(half.horizonVolume, Math.floor(15 * halfShare * 5));
+	assert.equal(half.horizonVolume, 29);
+	assert.equal(half.daysToClear, round2Of(half.volume / (15 * halfShare)));
 	assert.ok(half.rivals > half.rivalsModel && half.rivals < half.rivalsObserved, 'between the model and the observed figure');
 
 	// the two fractions are independent: events fully covered, volume not at all
@@ -845,7 +894,7 @@ test('observed with no coverage is the same as no observation, apart from the ca
 	assert.equal(ignored.daysToClear, none.daysToClear);
 	assert.equal(ignored.dailyProfitMil, none.dailyProfitMil);
 	assert.equal(ignored.dailyDemandObserved, 20, 'the observed figure is still reported');
-	assert.equal(ignored.rivalsObserved, 2 * ignored.daysToClear);
+	assert.equal(ignored.rivalsObserved, 2 / defaultConfig.REPRICES_PER_RIVAL_PER_DAY);
 	assert.deepEqual(none.observedCoverage, null);
 });
 
@@ -854,13 +903,16 @@ test('observed: a null rate leaves the model figure whatever the coverage says',
 	const noFills = baseReport(observedOf({ fillsPerDay: null }));
 	assert.equal(noFills.dailyDemand, none.dailyDemand, 'fraction 1 but nothing to blend: the model demand');
 	assert.equal(noFills.dailyDemandObserved, null);
-	assert.equal(noFills.volume, none.volume);
+	// the observed undercuts still blend into rivals before the walk, so the volume is the model demand at that
+	// share (10/day x 1/3 x 5 = 16.7), as with no volume coverage at all
+	assert.equal(noFills.volume, baseReport(withFractions(1, 0)).volume);
+	assert.equal(noFills.volume, 16);
 	assert.equal(noFills.observedFractionVolume, 1, 'the coverage is still reported');
 	const noUndercuts = baseReport(observedOf({ undercutsPerDay: null }));
 	assert.equal(noUndercuts.rivals, none.rivals);
 	assert.equal(noUndercuts.rivalsObserved, null);
 	assert.equal(noUndercuts.dailyDemand, 20, 'the fills still blend');
-	// no demand at all: days to clear is null, and the observed rivals count a one-day clear
+	// no demand at all: days to clear is null, and the observed rivals do not need it
 	const noDemand = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: [], now: NOW, observed: withFractions(1, 0) });
 	assert.equal(noDemand.daysToClear, null);
 	assert.equal(noDemand.rivalsObserved, 2);
@@ -899,13 +951,225 @@ test('observed: a malformed observation counts as none rather than failing the r
 	assert.equal(baseReport(withFractions(-1, -1)).observedFractionVolume, 0);
 });
 
-test('too much competition reads the blended rivals', () => {
-	// the base scenario's model rivals are small; observing 30 undercuts a day makes the row "too much competition"
+test('the blended rivals set the share; rivals are never a filter or a limit of their own', () => {
+	// observing 5 undercuts a day makes 5 rivals: the share falls to 1/6 and the quantity with it
+	// (20/day x 1/6 x 5 = 16.7), but the row is not filtered and the rivals break no limit
 	const calm = baseReport(null);
 	assert.equal(calm.filteredReason, null);
-	const busy = baseReport(observedOf({ undercutsPerDay: 30 }));
-	assert.ok(busy.rivals > calm.rivals);
+	const busy = baseReport(observedOf({ undercutsPerDay: 5 }));
+	assert.equal(busy.rivals, 5);
 	assert.equal(busy.rivals, busy.rivalsObserved);
-	assert.equal(busy.filteredReason, 'too much competition');
-	assert.deepEqual(limitBreaches(busy, {}), ['rivals']);
+	assert.equal(busy.horizonVolume, 16);
+	assert.ok(busy.horizonVolume < calm.horizonVolume, 'five rivals take more than the doubled demand gives');
+	assert.equal(busy.filteredReason, null);
+	assert.deepEqual(limitBreaches(busy, {}), []);
+	// 30 rivals: 150 relists would cost more than the unit nets, so revenue is 0 and the ROI floor leaves
+	// nothing to buy; that is the floor's reason, never a competition filter
+	const crowd = baseReport(observedOf({ undercutsPerDay: 30 }));
+	assert.equal(crowd.rivals, 30);
+	assert.equal(crowd.revenuePerItemMil, 0);
+	assert.equal(crowd.stopReason, 'roi');
+	assert.equal(crowd.filteredReason, 'nothing to buy');
+	assert.ok(!limitBreaches(crowd, {}).includes('rivals'));
+});
+
+// ---- share of demand (plan decision 1) and the expected relists (decision 3)
+
+// The plan's worked examples: demand 10/day, horizon 5, plenty of cheap source stock, and the relist charge
+// off so only the share moves the quantity. Each seller lists at 9M or a little above (all in band).
+const workedExample = (destOrders, config = {}) => computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders, destDays: baseDays(), now: NOW, config: { RELIST_FEE_RATE: 0, ...config } });
+
+test('share: no rivals => cap = demand x horizon, and no relist cost', () => {
+	// no dest orders: the sell price is the history's 10M; nothing to share with, nothing to relist against
+	const none = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: [], destDays: baseDays(), now: NOW });
+	assert.equal(none.rivals, 0);
+	assert.equal(none.share, 1);
+	assert.equal(none.horizonVolume, 50);
+	assert.equal(none.volume, 50);
+	assert.equal(none.daysToClear, 5);
+	assert.equal(none.expectedRelists, 0);
+	assert.equal(none.relistCostPerItemMil, 0);
+	assert.equal(none.revenuePerItemMil, Number(roundMils(Math.floor(10 * M * (1 - defaultConfig.SELL_TAX)), 3)));
+	// a seller idle 60 days carries no rival weight, and its 1000 listed units are not subtracted either
+	const stale = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: [sellOrder(9 * M, 1000, 60 * 24)], destDays: baseDays(), now: NOW });
+	assert.equal(stale.rivals, 0);
+	assert.equal(stale.horizonVolume, 50);
+	assert.equal(stale.relistCostPerItemMil, 0);
+	assert.equal(stale.revenuePerItemMil, Number(roundMils(Math.floor(REVENUE_BEFORE_RELISTS), 3)));
+});
+
+test('share: one just-touched in-band seller halves the cap (worked example: 25 units, 5 days to clear)', () => {
+	// recency 1 (touched now) x proximity 1 (in band) = 1 rival, share 1/2: 10/day x 1/2 x 5 = 25
+	// (demand minus its 30 listed units gave 20)
+	const report = workedExample([sellOrder(9 * M, 30, 0)]);
+	assert.equal(report.rivals, 1);
+	assert.equal(report.share, 0.5);
+	assert.equal(report.horizonVolume, 25);
+	assert.equal(report.volume, 25);
+	assert.equal(report.stopReason, 'horizon');
+	assert.equal(report.daysToClear, 5);
+});
+
+test('share: the same seller idle 20 days leaves the cap within 1 % (worked example: 49 units)', () => {
+	// 0.75^20 = 0.003 rivals: share 0.997, cap 49.84, 49 whole units (demand minus its 30 units gave 20)
+	const report = workedExample([sellOrder(9 * M, 30, 20 * 24)]);
+	approx(report.share, 1 / (1 + Math.pow(0.75, 20)), 0.0005);
+	assert.ok(Math.abs(10 * report.share * 5 - 50) <= 0.5, `cap ${10 * report.share * 5} within 1 % of 50`);
+	assert.equal(report.horizonVolume, 49);
+	assert.equal(report.volume, 49);
+	assert.equal(report.stopReason, 'horizon');
+});
+
+test('share: three just-touched in-band sellers quarter the cap (worked example: 12 units)', () => {
+	// 3 rivals, share 1/4: 10/day x 1/4 x 5 = 12.5 => 12 (demand minus their 60 listed units gave 0)
+	const report = workedExample([sellOrder(9 * M, 20, 0), sellOrder(9.2 * M, 20, 0), sellOrder(9.5 * M, 20, 0)]);
+	assert.equal(report.rivals, 3);
+	assert.equal(report.share, 0.25);
+	assert.equal(report.horizonVolume, 12);
+	assert.equal(report.volume, 12);
+	assert.equal(report.daysToClear, 4.8); // 12 / (10 x 1/4): the cap's whole units, just inside the horizon
+});
+
+test('share: observed undercuts at full events coverage give rivals = undercutsPerDay / re-prices per rival per day', () => {
+	// 2 undercuts a day from rivals who re-price once a day = 2 rivals: a third of the observed 20/day => cap 33.3
+	const report = baseReport(observedOf({ undercutsPerDay: 2 }));
+	assert.equal(report.observedFractionEvents, 1);
+	assert.equal(report.rivalsObserved, 2);
+	assert.equal(report.rivals, 2);
+	assert.equal(report.share, 0.333);
+	assert.equal(report.horizonVolume, 33);
+	assert.equal(report.expectedRelists, 10); // 2 rivals x 1 a day x 5 days
+	// the horizon counts the relists, not the sellers: 10 days keeps 2 rivals and doubles the relists
+	const longer = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW, observed: observedOf({ undercutsPerDay: 2 }), config: { DAYS_TO_COMPLETE: 10 } });
+	assert.equal(longer.rivalsObserved, 2);
+	assert.equal(longer.rivals, 2);
+	assert.equal(longer.expectedRelists, 20);
+});
+
+test('share: REPRICES_PER_RIVAL_PER_DAY 2 halves the observed rivals but leaves the relists', () => {
+	// the same 2 undercuts a day come from 1 seller re-pricing twice a day: share 1/2, still 10 relists over 5 days
+	const once = baseReport(observedOf());
+	const twice = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW, observed: observedOf(), config: { REPRICES_PER_RIVAL_PER_DAY: 2 } });
+	assert.equal(twice.rivalsObserved, once.rivalsObserved / 2);
+	assert.equal(twice.rivals, 1);
+	assert.equal(twice.share, 0.5);
+	assert.equal(twice.horizonVolume, 50); // 20/day x 1/2 x 5
+	assert.equal(twice.expectedRelists, once.expectedRelists);
+	assert.equal(twice.expectedRelists, 10);
+	assert.equal(twice.relistCostPerItemMil, once.relistCostPerItemMil);
+});
+
+test('share: REPRICES_PER_RIVAL_PER_DAY 0 (rivals never re-price): the model stands alone and no relists are charged', () => {
+	const zero = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW, observed: observedOf(), config: { REPRICES_PER_RIVAL_PER_DAY: 0 } });
+	assert.equal(zero.rivalsObserved, null, 'undercut events cannot be read as sellers without a rate');
+	assert.equal(zero.rivals, zero.rivalsModel);
+	assert.equal(zero.expectedRelists, 0);
+	assert.equal(zero.relistCostPerItemMil, 0);
+	// a rate that is not a number is treated the same, never a division by it
+	const nan = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW, observed: observedOf(), config: { REPRICES_PER_RIVAL_PER_DAY: 'often' } });
+	assert.equal(nan.rivals, nan.rivalsModel);
+	assert.equal(nan.expectedRelists, 0);
+});
+
+test('observed: a negative undercut rate counts as none', () => {
+	// a damaged log must not push rivals below 0 (a share above 1, or a division by zero at -1)
+	const report = baseReport(observedOf({ undercutsPerDay: -3 }));
+	assert.equal(report.rivalsObserved, 0);
+	assert.equal(report.rivals, 0);
+	assert.equal(report.share, 1);
+	assert.equal(report.expectedRelists, 0);
+	assert.equal(report.relistCostPerItemMil, 0);
+	assert.equal(report.horizonVolume, 100); // the observed 20/day x 5, all ours
+});
+
+test('days to clear is the horizon when demand bound the walk, shorter when the ROI floor did', () => {
+	// one just-touched seller: we sell 10/day x 1/2 = 5 a day
+	const bound = workedExample([sellOrder(9 * M, 30, 0)]);
+	assert.equal(bound.stopReason, 'horizon');
+	assert.equal(bound.daysToClear, defaultConfig.DAYS_TO_COMPLETE);
+	const shortHorizon = workedExample([sellOrder(9 * M, 30, 0)], { DAYS_TO_COMPLETE: 3 });
+	assert.equal(shortHorizon.stopReason, 'horizon');
+	assert.equal(shortHorizon.volume, 15);
+	assert.equal(shortHorizon.daysToClear, 3);
+	// 10 cheap units, then an 8M order the ROI floor refuses (0.92x): 10 units at 5 a day clear in 2 days
+	const cut = computeItemReport({ srcOrders: [sellOrder(1 * M, 10), sellOrder(8 * M, 1000)], destOrders: [sellOrder(9 * M, 30, 0)], destDays: baseDays(), now: NOW, config: { RELIST_FEE_RATE: 0 } });
+	assert.equal(cut.stopReason, 'roi');
+	assert.equal(cut.volume, 10);
+	assert.equal(cut.daysToClear, 2);
+});
+
+// One rival (a seller who touched an order at 12M just now, in band) and a 10M sell price: the history's
+// 10M is under 12M - 0.01, so it sets the price.
+const relistCase = (srcOrders, config = {}) => computeItemReport({ srcOrders, destOrders: [sellOrder(12 * M, 5, 0)], destDays: baseDays(), now: NOW, config });
+
+test('relists: one rival over a 5-day horizon at a 0.6 % listing fee on a 10M sell price takes 0.15M off revenue per item', () => {
+	const charged = relistCase([sellOrder(1 * M, 1000)], { RELIST_FEE_RATE: 0.006 });
+	const free = relistCase([sellOrder(1 * M, 1000)], { RELIST_FEE_RATE: 0 });
+	assert.equal(charged.sellPriceMil, 10);
+	assert.equal(charged.rivals, 1);
+	assert.equal(charged.expectedRelists, 5); // 1 rival x 1 re-price a day x 5 days
+	assert.equal(charged.relistCostPerItemMil, 0.15); // 5 x 0.006 x 0.5 x 10M
+	assert.equal(free.relistCostPerItemMil, 0);
+	assert.equal(free.revenuePerItemMil, 8.96); // 10M x (1 - 10.4%)
+	assert.equal(charged.revenuePerItemMil, 8.81);
+	approx(free.profitPerItemMil - charged.profitPerItemMil, 0.15, 1e-9);
+	// the charge moves the money, not the share or the cap
+	assert.equal(charged.share, free.share);
+	assert.equal(charged.volume, free.volume);
+	assert.equal(charged.volume, 25);
+});
+
+test('relists: the marginal ROI stop and the 1-unit floor see the net revenue', () => {
+	// gross revenue 8.96M clears 1.5x on a 5.4M order (cost 5.94M: 1.508x); 5 relists at 0.6% on half of 10M
+	// take 0.15M off, leaving 8.81M: 1.483x, under the floor
+	const src = () => [sellOrder(1 * M, 10), sellOrder(5.4 * M, 100)];
+	const free = relistCase(src(), { RELIST_FEE_RATE: 0 });
+	assert.equal(free.stopReason, 'horizon');
+	assert.equal(free.volume, 25); // 10 cheap units and 15 at 5.4M
+	const charged = relistCase(src(), { RELIST_FEE_RATE: 0.006 });
+	assert.equal(charged.relistCostPerItemMil, 0.15);
+	assert.equal(charged.stopReason, 'roi');
+	assert.equal(charged.volume, 10);
+	assert.equal(charged.stopPriceMil, 5.4);
+	assert.equal(charged.stopRoi, 1.48);
+	// with only the 5.4M order on the book the relists alone leave nothing worth buying: 1 unit shown at the net figures
+	const onlyDear = relistCase([sellOrder(5.4 * M, 100)], { RELIST_FEE_RATE: 0.006 });
+	assert.equal(onlyDear.floored, true);
+	assert.equal(onlyDear.filteredReason, 'nothing to buy');
+	assert.equal(onlyDear.revenuePerItemMil, 8.81);
+	assert.equal(onlyDear.roi, 1.48);
+	assert.equal(relistCase([sellOrder(5.4 * M, 100)], { RELIST_FEE_RATE: 0 }).floored, false);
+});
+
+test('relists: the charge stops at what the unit nets, so revenue per item is never negative', () => {
+	// 20 just-touched rivals: 100 relists x 2.4% x 10M x 0.5 = 12M, more than the 8.96M the unit nets after tax
+	// and the listing fee. The charge is capped there: revenue 0, the ROI floor refuses every order, 1 unit shown.
+	const destOrders = Array.from({ length: 20 }, () => sellOrder(12 * M, 10, 0));
+	const report = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders, destDays: baseDays(), now: NOW });
+	assert.equal(report.rivals, 20);
+	assert.equal(report.expectedRelists, 100);
+	assert.equal(report.sellPriceMil, 10);
+	assert.equal(report.relistCostPerItemMil, Number(roundMils(10 * M * (1 - defaultConfig.SELL_TAX), 3))); // = gross, 8.96
+	assert.equal(report.relistCostPerItemMil, 8.96);
+	assert.equal(report.revenuePerItemMil, 0);
+	assert.equal(report.roi, 0);
+	assert.equal(report.stopReason, 'roi');
+	assert.equal(report.floored, true);
+	assert.equal(report.filteredReason, 'nothing to buy');
+});
+
+test('relists: RELIST_FEE_RATE 0 restores the revenue before relists exactly', () => {
+	assert.equal(defaultConfig.RELIST_FEE_RATE, estimate.BROKER_FEE_DEFAULT);
+	assert.equal(defaultConfig.REPRICES_PER_RIVAL_PER_DAY, 1);
+	const free = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW, config: { RELIST_FEE_RATE: 0 } });
+	assert.ok(free.rivals > 0);
+	assert.equal(free.expectedRelists, 5.63, 'the re-prices are still expected (1.125 rivals x 5 days), only not charged');
+	assert.equal(free.relistCostPerItemMil, 0);
+	assert.equal(free.revenuePerItemMil, Number(roundMils(Math.floor(REVENUE_BEFORE_RELISTS), 3)));
+	assert.equal(free.roi, Math.round(REVENUE_BEFORE_RELISTS / (1.1 * M) * 100) / 100);
+	// the default rate charges 5.625 relists (1.125 rivals x 5 days) x 2.4% x 9M x half the stock
+	const charged = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW });
+	assert.equal(charged.relistCostPerItemMil, Number(roundMils(RELIST_PER_ITEM, 3)));
+	assert.equal(charged.revenuePerItemMil, Number(roundMils(Math.floor(REVENUE_PER_ITEM), 3)));
+	assert.equal(charged.roi, Math.round(REVENUE_PER_ITEM / (1.1 * M) * 100) / 100);
 });

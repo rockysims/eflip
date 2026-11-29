@@ -3,6 +3,13 @@
 // what that is worth. No network, no DOM, no globals, so it can be unit tested
 // in Node (`node --test`) and loaded in the page with a plain <script>.
 //
+// The quantity is our share of the destination's sell-side demand over the horizon, not demand minus the
+// stock already listed: we always list below every destination order, so at listing nothing is ahead of us.
+// What competes is the sellers who undercut us afterwards (rivals), and the owner undercuts back, so with r
+// of them the r + 1 sellers take turns at the front and our share is 1 / (1 + r). Every undercut is answered
+// by one of our re-prices, and each costs a relist (the listing fee rate on the value still unsold), so
+// revenue per unit is after the sales tax, the listing fee and the expected relists over the horizon.
+//
 // Browser: <script src="estimate.js"></script> defines `window.estimate`.
 // Node:    const estimate = require('./public/estimate.js');
 (function (root, factory) {
@@ -25,7 +32,17 @@
 		COST_LIMIT: 10 * Math.pow(10, 9),
 		MIN_ROI: 1.5,
 		SELL_TAX: SALES_TAX_DEFAULT + BROKER_FEE_DEFAULT,
-		COMPETE_BAND: 0.10,
+		// Expected relists come off revenue per unit: every undercut is answered by one re-price (the owner
+		// undercuts back), and a relist costs the listing fee rate on the value still unsold, whatever the price
+		// change. The page passes the run's own listing fee rate. Re-prices spread over the clearing time while
+		// the stock runs down linearly, so on average half of it is still listed when one comes.
+		RELIST_FEE_RATE: BROKER_FEE_DEFAULT,
+		RELIST_REMAINING_FRACTION: 0.5,
+		// How often an active rival undercuts us, so how often we re-price per rival: about once a day, since the
+		// owner undercuts back and Grant's orders relisted several times a day against only a few rivals. It turns
+		// the book log's undercuts per day into a count of sellers (rivals) and the rivals back into re-prices
+		// over the horizon (the relists). M5's backtest tunes it against the realized relist share per unit.
+		REPRICES_PER_RIVAL_PER_DAY: 1,
 		SUPPLY_BAND: 0.75,
 		BUY_SIDE_MARGIN: 0.10, // a day priced at or below best dest buy order * (1 + this) is a buy-order-fill day
 		RIVAL_RECENCY_DECAY: 0.75, // a seller's chance of undercutting us multiplies by this per day since they touched their order
@@ -68,6 +85,7 @@
 	const milsNum = (amount, nonZeroDigits = 2) => Number(roundMils(amount, nonZeroDigits));
 	const nonZeroNum = (num, nonZeroDigits = 2) => Number(roundNonZero(num, nonZeroDigits));
 	const round2 = num => Math.round(num * 100) / 100;
+	const round3 = num => Math.round(num * 1000) / 1000;
 
 	const avg = list => list.reduce((acc, cur) => acc + cur, 0) / list.length;
 
@@ -252,7 +270,7 @@
 	//   observed: what the destination's book log saw for this type (public/market-stats.js computeMarketStats's
 	//     answer; the page gets it from POST /api/market-stats), or null. It is blended in by covered time
 	//     (plan: planning/2026-11-25-export-history-columns, decisions 1 and 4): daily demand =
-	//     fV x fillsPerDay + (1 - fV) x the history model, rivals = fE x (undercutsPerDay x max(days to clear, 1))
+	//     fV x fillsPerDay + (1 - fV) x the history model, rivals = fE x (undercutsPerDay / REPRICES_PER_RIVAL_PER_DAY)
 	//     + (1 - fE) x the per-order model, where fV and fE are the volume and events coverage fractions. A null
 	//     rate (nothing to blend) or a fraction of 0 leaves the model's figure; without `observed` every number
 	//     is the model's. Never mutated.
@@ -284,7 +302,8 @@
 
 			//observed figures (null when the type has no book log or none is passed): how much of the window
 			//each kind of figure was observed over, and the observed rates. Demand blends here, so the cap,
-			//the walk, days to clear, daily profit and days of supply all follow; rivals blend after the walk.
+			//the walk, days to clear, daily profit and days of supply all follow; rivals blend once the sell
+			//price is known, still before the walk, since they set our share of that demand.
 			const coverageFraction = (part) => {
 				const f = observed && observed.coverage && observed.coverage[part] ? observed.coverage[part].fraction : 0;
 				return Number.isFinite(f) ? Math.min(1, Math.max(0, f)) : 0;
@@ -305,7 +324,6 @@
 				destRecentAverageSellPrice
 			].filter(price => price !== null && Number.isFinite(price));
 			const sellPrice = sellPriceCandidates.length > 0 ? Math.min(...sellPriceCandidates) : null;
-			const revenuePerItem = sellPrice === null ? 0 : sellPrice * (1 - c.SELL_TAX);
 
 			//rivals: each dest sell order's chance of undercutting us = recency (decays per idle day: an
 			//active seller notices quickly) × proximity (1 within SUPPLY_BAND above our sellPrice, then
@@ -322,15 +340,37 @@
 			};
 			const rivalsModel = destSellOrders.reduce((acc, order) => acc + rivalWeight(order), 0);
 
-			//calc competingVolume: dest stock priced within COMPETE_BAND of our sellPrice sells before or
-			//alongside ours whatever its age; stock priced above that joins in only if its seller undercuts
-			//us, so it counts weighted by that chance (rivalWeight).
-			const competingVolume = sellPrice === null
+			//rivals counts competing sellers, so the book log's undercut events are turned into sellers: an active
+			//rival undercuts about REPRICES_PER_RIVAL_PER_DAY times a day. (A negative rate from a damaged log counts
+			//as none, so it cannot break the share.) Blended with the per-order model by the share of the window the
+			//events were observed over. It needs neither the walk nor days to clear, so it is known before the walk.
+			//(A rate of 0 means rivals never re-price: the undercuts cannot be read as sellers, so the model stands alone
+			//and the relists below come to nothing.)
+			const repricesPerDay = Number.isFinite(c.REPRICES_PER_RIVAL_PER_DAY) && c.REPRICES_PER_RIVAL_PER_DAY > 0 ? c.REPRICES_PER_RIVAL_PER_DAY : 0;
+			const rivalsObserved = observed && Number.isFinite(observed.undercutsPerDay) && repricesPerDay > 0
+				? Math.max(0, observed.undercutsPerDay) / repricesPerDay
+				: null;
+			const rivals = rivalsObserved !== null && fE > 0
+				? fE * rivalsObserved + (1 - fE) * rivalsModel
+				: rivalsModel;
+
+			//our share of the station's sell-side demand: each rival undercuts us and we undercut back, so the
+			//rivals + 1 sellers take turns at the front of the book and each sells about an equal part
+			const share = 1 / (1 + rivals);
+
+			//expected relists: every undercut over the horizon is answered by one of our re-prices, each at the
+			//listing fee rate on the value still unsold (RELIST_REMAINING_FRACTION of the stock, on average). The
+			//charge stops at what the unit nets after tax and the listing fee: an owner stops re-pricing before it
+			//costs more than the item brings, and the revenue tooltip's subtraction then still adds up. It comes off
+			//revenue here, before the walk, so the marginal ROI stop, the 1-unit floor and every per-item figure see
+			//what we net. (calcDemand's profitable-day test keeps its own revenue without relists: it asks whether
+			//a day's trades were profitable at all, not what we would net.)
+			const expectedRelists = rivals * repricesPerDay * c.DAYS_TO_COMPLETE;
+			const grossRevenuePerItem = sellPrice === null ? 0 : sellPrice * (1 - c.SELL_TAX);
+			const relistCostPerItem = sellPrice === null
 				? 0
-				: destSellOrders.reduce((acc, order) => {
-					const inBand = order.price <= sellPrice * (1 + c.COMPETE_BAND);
-					return acc + order.volume_remain * (inBand ? 1 : rivalWeight(order));
-				}, 0);
+				: Math.min(grossRevenuePerItem, expectedRelists * c.RELIST_FEE_RATE * sellPrice * c.RELIST_REMAINING_FRACTION);
+			const revenuePerItem = grossRevenuePerItem - relistCostPerItem;
 
 			//dest orders priced close enough to our sellPrice to matter (within SUPPLY_BAND above it). Sellers
 			//parked far above the market are neither supply nor competition. Without a sellPrice, all orders.
@@ -350,9 +390,12 @@
 			const destSellers = calcDestSellers(destSellOrders, now, c);
 			const inBandSellers = calcDestSellers(inBandDestSellOrders, now, c);
 
-			//calc buy cap over the horizon; a target volume replaces it as the walk's cap
+			//calc buy cap over the horizon: our share of the demand. No listed stock is subtracted: the sell price
+			//is at most the cheapest listing - 0.01, so no destination stock is ahead of us when we list; what
+			//competes is the undercutting that follows, and the share already counts it. A target volume replaces
+			//the cap as the walk's cap.
 			const targeting = Number.isFinite(targetVolume) && targetVolume >= 0;
-			const demandCap = Math.max(0, dailyDemand * c.DAYS_TO_COMPLETE - competingVolume);
+			const demandCap = Math.max(0, dailyDemand * share * c.DAYS_TO_COMPLETE);
 			const cap = targeting ? targetVolume : demandCap;
 
 			//walk the source book cheapest first (copies, so the caller's orders aren't mutated)
@@ -436,8 +479,8 @@
 			}
 
 			//the demand horizon (or the target) bound when the walk reached its cap (same epsilon as the daily
-			//limit). That covers a cap of 0 from overhanging competing stock, and a book that ran out exactly
-			//at the cap. horizonVolume is the demand cap in whole units, whatever the walk targeted.
+			//limit). That covers a cap under one unit (slow demand, or a small share of it), and a book that ran
+			//out exactly at the cap. horizonVolume is the demand cap in whole units, whatever the walk targeted.
 			const horizonVolume = Math.floor(demandCap + 1e-9);
 			if (targeting) {
 				if (total.volume >= targetVolume) {
@@ -452,22 +495,20 @@
 			}
 			if (stopReason === null) stopReason = targeting ? 'target' : 'horizon';
 
-			const daysToClearRaw = dailyDemand > 0 ? (total.volume + competingVolume) / dailyDemand : null;
+			//we sell at our share of the demand, so a walk the demand cap bound clears in the horizon; days of
+			//supply is the listed stock against all of the demand (it is about where the price steps up, not us)
+			const daysToClearRaw = dailyDemand > 0 ? total.volume / (dailyDemand * share) : null;
 			const daysOfSupplyRaw = dailyDemand > 0 && sellPrice !== null ? supplyVolume / dailyDemand : null;
 
-			//rivals: the observed undercuts per day over the days our units take to clear (at least a day),
-			//blended with the per-order model by the share of the window the events were observed over
-			const rivalsObserved = observed && Number.isFinite(observed.undercutsPerDay)
-				? observed.undercutsPerDay * Math.max(daysToClearRaw ?? 1, 1)
-				: null;
-			const rivals = rivalsObserved !== null && fE > 0
-				? fE * rivalsObserved + (1 - fE) * rivalsModel
-				: rivalsModel;
 			const common = {
 				daysToClear: daysToClearRaw === null ? null : round2(daysToClearRaw),
 				daysOfSupply: daysOfSupplyRaw === null ? null : round2(daysOfSupplyRaw),
-				competingVolume: round2(competingVolume),
 				rivals: round2(rivals),
+				share: round3(share),
+				//the relists as charged off revenue per item (capped at the item's net), and the re-prices over the
+				//horizon they stand for
+				relistCostPerItemMil: milsNum(relistCostPerItem, 3),
+				expectedRelists: round2(expectedRelists),
 				dailyDemand: round2(dailyDemand),
 				//the blend's parts: the share of the window each kind of figure was observed over (0 without
 				//observation), and each figure's model and observed value (observed null where there is none)
@@ -548,20 +589,11 @@
 		}
 	};
 
-	// The limits behind the combined heuristic, shared by applyFilters (which names the first one a row
-	// breaks) and limitBreaches (which names every figure that breaks one), so the two cannot drift.
-	//rivals = expected number of sellers who will undercut us (recency × proximity weighted)
-	const tooMuchCompetition = (report) => {
-		const rivals = report.rivals || 0;
-		return rivals + 1 > report.revenuePerItemMil / report.costPerItemMil //poor percentage profit (relative to competition)
-			&& report.dailyProfitMil < rivals * 3; //poor absolute profit (relative to competition)
-	};
-
 	// Page-level filters. Returns a short reason string, or null when the item
 	// passes (always-show items always pass). The single-column limits (daily profit, ROI, active days) are
 	// not here: they are the page's min/max column filters now. What stays is what no one column can say:
-	// nothing to buy, an empty source book, and the one heuristic that weighs several figures together
-	// (too much competition).
+	// nothing to buy, or nothing to show a unit of. Rivals filter nothing on their own: through the share they
+	// already lower the quantity and the daily profit, and through the relists the revenue per item.
 	const applyFilters = (report, config = {}) => {
 		const c = { ...defaultConfig, ...config };
 		if (c.isAlwaysShow) return null;
@@ -571,22 +603,18 @@
 		if (report.floored) return 'nothing to buy';
 
 		if (report.volume === 0) return 'not profitable';
-		if (tooMuchCompetition(report)) return 'too much competition';
 
 		return null;
 	};
 
-	// The report fields whose value breaks a limit of the estimate, in column order: the competition
-	// heuristic plus days to clear against the horizon (DAYS_TO_COMPLETE; not a filter, a limit the user set). The
-	// column filters' limits (daily profit, ROI, active days) are the page's to check. It describes the
-	// figures, not the row's filtered state, so isAlwaysShow and floored are ignored.
+	// The report fields whose value breaks a limit of the estimate: days to clear against the horizon
+	// (DAYS_TO_COMPLETE; not a filter, a limit the user set). The column filters' limits (daily profit, ROI,
+	// active days) are the page's to check. It describes the figures, not the row's filtered state, so
+	// isAlwaysShow and floored are ignored.
 	const limitBreaches = (report, config = {}) => {
 		const c = { ...defaultConfig, ...config };
-		const breaches = [];
-		if (!report) return breaches;
-		if (tooMuchCompetition(report)) breaches.push('rivals');
-		if (report.daysToClear > c.DAYS_TO_COMPLETE) breaches.push('daysToClear');
-		return breaches;
+		if (!report) return [];
+		return report.daysToClear > c.DAYS_TO_COMPLETE ? ['daysToClear'] : [];
 	};
 
 	return {
