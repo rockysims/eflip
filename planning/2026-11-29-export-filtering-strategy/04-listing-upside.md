@@ -37,8 +37,12 @@ Out of scope: any change to `sellPrice`, `revenuePerItem` or the walk.
   destination orders". Tip: "(13.99M × (1 − fees) − 7.2M cost/item) × 25 = 125M over max(5 days
   to clear, 1)".
 - The revenue/item and ROI tooltips end with the same sentence when `capBoundSellPrice`. No colour.
-- Saved runs: `listRoi` and `dailyProfitAtListingMil` join the tolerant per-row list of M2 (number
-  or null, absent allowed).
+- The report also carries `recentTradeCapMaxMil`: the max (not the mean) of the same five profitable
+  days' capped highs, the candidate cap M5 scores beside the mean and the listing price. Shown
+  nowhere; saved so the backtest needs no re-estimate for the price variants.
+- Saved runs: `listRoi`, `dailyProfitAtListingMil`, `listPriceMil`, `recentTradeCapMil` and
+  `recentTradeCapMaxMil` join `PREDICTION_EXTRA_FIELDS` (predictions) and `ROW_EXTRA_FIELDS` (copied
+  rows), number or null, absent allowed.
 - Docs: `docs/export-improvements-plan.md` report shape and columns; ruling
   `2026-11-29--layout--roi-at-listing-is-a-column-the-sell-price-rule-is-unchanged.md` (Why: Rocky's
   "revenue/item assumes an average sell price even if the real sell price is potentially much

@@ -37,10 +37,11 @@ hourly sync stored it, else one public ESI request per type through `lib/esi.js`
 honoured, stored raw first like every other answer).
 
 Per run and prediction, with the history after `copiedAt`:
-- **Price held** (per cap rule, where the row's context holds the books): the share of rows whose
-  highest sell-side price over the following horizon reached the rule's sell price, and the median
-  of `that high ÷ the rule's sell price`. Rules: `capMean` (today), `capMax` (the max of the last
-  five profitable days' capped highs), `capList` (the listing price itself).
+- **Price held** (per cap rule, from the saved prediction's own figures, no re-estimate): the share
+  of rows whose highest sell-side price over the following horizon reached the rule's sell price, and
+  the median of `that high ÷ the rule's sell price`. Rules: `capMean` (today: `sellPriceMil`), `capMax`
+  (`recentTradeCapMaxMil`, saved by M4), `capList` (`listPriceMil`, saved by M4). Runs saved before
+  M4 have only `capMean`.
 - **Quantity** (copied rows only, from the ledger via results-calc): realized units sold in the
   horizon ÷ the recommended quantity under `today` and under `share` (re-estimated from the saved
   context, 20 orders a side), medians and the share of rows that sold out.
