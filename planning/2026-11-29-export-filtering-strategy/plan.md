@@ -27,6 +27,8 @@ it, let items with no destination sellers reach a report, and gain a backtest th
 rule against what the market did afterwards, so the remaining pessimism is chosen on evidence.
 
 Acceptance:
+- Revenue per item is after the sales tax, the listing fee and the expected relists (one per rival,
+  on half the stock), and the tooltips say so.
 - Quantity and days to clear follow a share of demand, `1 / (1 + rivals)`, with no stock
   subtraction; the "too much competition" filter is gone; the rivals column stays.
 - The report header names the sales tax and listing fee the estimate used, their source (the
@@ -92,9 +94,14 @@ answers of 2026-11-29 and the rough edges.
    else any linked character's newest, else the defaults 8 % and 2.4 %. The page reads them when
    Run is pressed (`GET /api/fee-rates?stationId=`), shows them in the report header with source
    and date, passes `SELL_TAX = salesTax + listingFee` to the estimate, and saves them in the run's
-   `config` (the fields exist). Relist fees stay out of the estimate: they depend on how often we
-   re-price, which is what the share models; M5 reports the realized relist share per unit so the
-   question is settled on data (Grant: 274 broker rows on 122 sales).
+   `config` (the fields exist). **Relists are charged** (amended 2026-11-29 after M1's review; Rocky:
+   "Yes, charge relists"): a relist costs about the same as the listing, the listing fee rate on the
+   value still unsold, whatever the price change, and Grant's orders relist many times (one order:
+   nine times in three days; 274 broker rows on 122 sales). Each expected rival is answered by one
+   re-price, so the estimate charges `rivals × listing fee rate × sell price × 0.5` per unit (half:
+   the stock left, on average, when a re-price comes) as `relistCostPerItem`, taken off revenue per
+   item beside the tax and the listing fee; it lands with M2, since rivals is its figure. M5 reports
+   the realized relist share per unit so the 0.5 and the one-re-price-per-rival rule are checked.
 4. **Active days: default minimum 0.1, filter kept** (Rocky: "drop to 0.1 but keep it"). A
    one-time re-seed moves the stored minimum only where it is still the old seed, 0.2.
 5. **Triage: Fuzzwork first, the station books second, no destination sellers is not a reject.**
@@ -154,7 +161,7 @@ summary from the live machine after M5.
 | Milestone | Size | Summary | Why this size | Needs own planning? | Notes |
 |---|---|---|---|---|---|
 | M1 | sm | Fee rates from the ledger in the header and the estimate; active days default 0.1 | One route, one module, config plumbing, a re-seed | No | First: smallest, and it moves every ROI |
-| M2 | md | Share of demand; the competition filter removed | Estimate semantics and tests, tooltips, saved fields, docs | No | opus for the estimate |
+| M2 | md | Share of demand; expected relists charged; the competition filter removed | Estimate semantics and tests, tooltips, saved fields, docs | No | opus for the estimate |
 | M3 | sm | Station-book re-check of Fuzzwork rejects; no destination sellers gets a report | A second pass over collected rejects, a measurement | No | P3.2 waits for P3.1's count |
 | M4 | sm | "ROI at listing" and "daily profit at listing" columns and tooltips | Four report fields, two columns | No | Information only |
 | M5 | md | Save every row's prediction; `scripts/backtest.js` | A persist change, a script with pure scoring | No | P5.1 lands right after M1 |

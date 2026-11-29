@@ -6,9 +6,10 @@ Agents: opus for P2.1 (semantics), sonnet for P2.2 (page words, persistence, doc
 
 ## Scope
 
-Plan decisions 1 and 2. The recommended quantity and days to clear follow our share of the
-destination's sell-side demand, `1 / (1 + rivals)`, with no stock subtraction; `competingVolume`
-leaves the estimate; the "too much competition" filter and its red cell go.
+Plan decisions 1, 2 and 3 (relists). The recommended quantity and days to clear follow our share
+of the destination's sell-side demand, `1 / (1 + rivals)`, with no stock subtraction;
+`competingVolume` leaves the estimate; the "too much competition" filter and its red cell go; the
+expected relist fees, one re-price per expected rival on half the stock, come off revenue per item.
 
 Out of scope: the demand model, days of supply, the rivals weights (recency × proximity), the
 observed blend's coverage rules, the walk (ROI floor, spend cap, 1-unit floor, stop reasons).
@@ -25,14 +26,26 @@ share           = 1 / (1 + rivals)
 demandCap       = dailyDemand × share × c.DAYS_TO_COMPLETE            (was dailyDemand × H − competingVolume)
 daysToClearRaw  = dailyDemand > 0 ? total.volume / (dailyDemand × share) : null
 daysOfSupplyRaw = unchanged (supplyVolume / dailyDemand)
+relistCostPerItem = sellPrice === null ? 0 : rivals × c.RELIST_FEE_RATE × sellPrice × c.RELIST_REMAINING_FRACTION
+revenuePerItem  = sellPrice === null ? 0 : sellPrice × (1 − c.SELL_TAX) − relistCostPerItem   (was without the relists)
 ```
+
+New config: `RELIST_FEE_RATE` (default `BROKER_FEE_DEFAULT`; the page passes the run's listing fee
+rate, `fees.listingFee`) and `RELIST_REMAINING_FRACTION = 0.5` (the stock left, on average, when a
+re-price comes: re-prices spread over the clearing time while the stock runs down linearly). Why
+one re-price per rival: Rocky undercuts back ("yes I undercut"), and a relist costs the listing fee
+rate on the value still unsold whatever the price change (notes.md, M1 review). The relist cost
+enters before the walk, so the marginal ROI stop and the floor see the net revenue. `calcDemand`'s
+profitable-day test keeps its own `sellRevenue` without relists: it asks whether a day's trades
+were profitable at all, not what we net.
 
 - Rivals is computed before the walk now (it no longer needs days to clear); the blend stays
   exactly today's otherwise, and `rivalsObserved` in the report is the horizon figure.
 - `competingVolume` and its computation go. A comment where the cap is formed says why nothing is
   subtracted: the sell price is at most the cheapest listing − 0.01, so no destination stock is
   ahead of us at listing; what competes is undercutting, and that is the share.
-- Report: add `share` (3 dp); remove `competingVolume`; keep `rivals`, `rivalsModel`,
+- Report: add `share` (3 dp), `relistCostPerItemMil` (3 dp, milsNum) and `expectedRelists` (= rivals,
+  2 dp, so the tooltip can say "1.2 expected relists"); remove `competingVolume`; keep `rivals`, `rivalsModel`,
   `rivalsObserved`, `supplyVolume`, `horizonVolume`, `stopReason` and the rest unchanged.
 - `tooMuchCompetition` is deleted; `applyFilters` keeps `no report`, `nothing to buy`, `not
   profitable`; `limitBreaches` returns `['daysToClear']` or `[]`.
@@ -43,6 +56,10 @@ daysOfSupplyRaw = unchanged (supplyVolume / dailyDemand)
   seller idle 20 days leaves it within 1 %; three active sellers quarter it; observed undercuts at
   `fE = 1` set rivals to `undercutsPerDay × H`; days to clear equals the horizon when demand bound
   the walk and is shorter when the ROI floor did; the realistic regression fixture's new figures.
+- Relist tests: no rivals charges nothing; one rival at a 0.6 % listing fee on a 10M sell price
+  takes 0.03M off revenue per item (10M × 0.006 × 0.5); the marginal stop sees the net figure (a
+  fixture where the relists alone push the next order under the floor); `RELIST_FEE_RATE` 0 restores
+  today's revenue exactly.
 - Worked examples to assert (demand 10/day, horizon 5, enough cheap source stock): one active
   seller → 25 units, days to clear 5; same seller 20 days idle → 49–50; three active → 12.
 
@@ -60,7 +77,14 @@ daysOfSupplyRaw = unchanged (supplyVolume / dailyDemand)
   `test/runs.test.js`.
 - `public/insights.js` / `insights-calc.js`: the calibration reads `profitPerItemMil` and
   `daysToClear` only; confirm nothing reads `competingVolume`.
-- Docs: `docs/export-improvements-plan.md` Phase 2 items 4, 5, 7, 11, 13 and the report shape;
+- `reportConfig` passes `RELIST_FEE_RATE: fees.listingFee`. The revenue/item help and tooltip name the
+  relists: "sell price 13.99M − 3.75% sales tax − 0.6% listing fee − 0.08M expected relists (1.2
+  rivals × 0.6% on half the stock)"; the order revenue help and tip the same; the ROI help's
+  "revenue being after ..." adds "and the expected relists". The saved run keeps
+  `relistCostPerItemMil` in the tolerant per-row list.
+- Docs: `docs/export-improvements-plan.md` Phase 2 items 4, 5, 7, 11, 13, item 17 (fees: relists now
+  charged) and the report shape; ruling `2026-11-29--status--expected-relists-are-charged-one-per-rival.md`
+  (Why: Rocky's "Yes, charge relists" after the M1 review's finding);
   rulings `2026-11-29--status--quantity-is-a-share-of-demand-not-demand-minus-stock.md` and
   `2026-11-29--status--no-too-much-competition-filter.md` (Situation / Proposed / Chosen / Why with
   Rocky's words "assuming I'll compete with them for an equal share of the volume", "yes I

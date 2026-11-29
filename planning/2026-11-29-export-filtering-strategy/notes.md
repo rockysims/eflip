@@ -141,3 +141,10 @@ green gate approved for this run ("1. approved").
   from one character where one sold at the station; the 90-day window on the rows' dates; Run
   claims itself before the fee fetch so a second click cannot start a second run; fee percentages
   show two decimals.
+
+## Answer (Rocky, 2026-11-29, after the M1 review): "Yes, charge relists"
+
+M2 charges `rivals × listing fee rate × sell price × 0.5` per unit as expected relist cost, off
+revenue per item (plan decision 3 amended; 02-competition-share.md). The 0.5 is the agent's
+assumption (stock left when a re-price comes, averaged over the clearing time); M5's realized relist
+share per unit checks it and the one-re-price-per-rival rule.
