@@ -148,3 +148,13 @@ M2 charges `rivals × listing fee rate × sell price × 0.5` per unit as expecte
 revenue per item (plan decision 3 amended; 02-competition-share.md). The 0.5 is the agent's
 assumption (stock left when a re-price comes, averaged over the clearing time); M5's realized relist
 share per unit checks it and the one-re-price-per-rival rule.
+
+## P5.1 review (Fable, 2026-11-29)
+
+Built by a sonnet agent, reviewed and merged: `buildRun` takes `allRows` and writes `predictions`
+(typeId, name, isAlwaysShow, filteredReason, recommended, recommendation with the prediction fields,
+roi, activeDaysFraction, rivals, share, listRoi; the last two null until M2 and M4), about 450 bytes
+an entry, at most 6000 (the page drops filtered rows first, table order kept; runs.js refuses more);
+`list()` and `GET /api/runs` leave predictions out unless asked (`?predictions=1`), the storage trim
+keeps them. The agent's size estimate of 150 bytes in the spec was wrong (about 600 with the flat
+duplicate, 450 without); corrected in 05-backtest.md. 604 tests (603 from the agent plus the cap test).

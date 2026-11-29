@@ -1584,7 +1584,8 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 		if (!reportGeneratedAtIso) reportGeneratedAtIso = new Date().toISOString();
 		const start = STATIONS[startSel.value];
 		const end = STATIONS[endSel.value];
-		// (buildRun reads the table now, before the first await below)
+		// (buildRun reads the table now, before the first await below.) `allRows` is every row the table has,
+		// copied or not, for the run's predictions: the backtest scores the rows the copy rejected too.
 		const run = exportPersist.buildRun({
 			copiedAt,
 			reportGeneratedAt: reportGeneratedAtIso,
@@ -1594,7 +1595,8 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 			rows: copiedRows().map(r => ({
 				typeId: r.typeId, name: r.name, m3: r.m3, qty: orderQty(r), factor: r.factor, base: r.base, report: r.report, context: r.context, soldBefore: r.soldBefore,
 				orderCostMil: orderCost(r), orderRevenueMil: orderRevenue(r), km3: km3Of(r)
-			}))
+			})),
+			allRows: rows.map(r => ({ typeId: r.typeId, name: r.name, isAlwaysShow: r.isAlwaysShow, base: r.base, report: r.report }))
 		});
 		if (run === null) return;
 		const response = await fetch('/api/runs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(await exportPersist.withId(run)) });

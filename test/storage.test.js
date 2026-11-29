@@ -83,9 +83,14 @@ const mixedLog = () => {
 	return log;
 };
 
+// A run's predictions (every row of the table, copied or not) have no context of their own: the budget never trims them.
+const RUN_PREDICTIONS = [
+	{ typeId: 35, name: 'Item 35', isAlwaysShow: false, filteredReason: null, recommended: 5, roi: 1.6, share: null },
+	{ typeId: 36, name: 'Item 36', isAlwaysShow: true, filteredReason: 'nothing to buy', recommended: 0, roi: 0.8, share: null },
+];
 const runFile = (dataDir, id, copiedAt, contextSize) => {
 	const context = { 35: { src: { sell: [], buy: [] }, dest: { sell: [], buy: [] }, history: Array.from({ length: contextSize }, (_, i) => ({ date: `2026-10-${String(1 + (i % 28)).padStart(2, '0')}`, average: 100 + i, volume: i })) } };
-	const run = { id, copiedAt, reportGeneratedAt: copiedAt, route: { start: 'Jita', end: 'Amarr', endRegionId: REGION }, rows: [{ typeId: 35, qty: 1 }], lastCopiedAt: copiedAt, copyCount: 1, context };
+	const run = { id, copiedAt, reportGeneratedAt: copiedAt, route: { start: 'Jita', end: 'Amarr', endRegionId: REGION }, rows: [{ typeId: 35, qty: 1 }], predictions: RUN_PREDICTIONS, lastCopiedAt: copiedAt, copyCount: 1, context };
 	fs.mkdirSync(path.join(dataDir, 'runs'), { recursive: true });
 	fs.writeFileSync(path.join(dataDir, 'runs', `${id}.json`), JSON.stringify(run) + '\n');
 };
@@ -357,10 +362,12 @@ test('a budget only the floors exceed: everything else goes, the floors stay, an
 	}
 	// runs: the newest keeps its context
 	const runs = createRunStore({ dataDir, log: makeLog() });
-	const saved = Object.fromEntries(runs.list({ context: true }).map(run => [run.id, run]));
+	const saved = Object.fromEntries(runs.list({ context: true, predictions: true }).map(run => [run.id, run]));
 	assert.deepEqual(saved[OLD_RUN].context, {});
 	assert.equal(saved[OLD_RUN].contextTrimmedAt, new Date(NOW).toISOString());
 	assert.deepEqual(saved[OLD_RUN].rows, [{ typeId: 35, qty: 1 }], 'the rows stay');
+	assert.deepEqual(saved[OLD_RUN].predictions, RUN_PREDICTIONS, 'the predictions stay: the backtest scores rows after their context is gone');
+	assert.deepEqual(saved[NEW_RUN].predictions, RUN_PREDICTIONS);
 	assert.ok(Object.keys(saved[NEW_RUN].context).length > 0);
 	assert.equal(saved[NEW_RUN].contextTrimmedAt, undefined);
 	// what the floors hold is over the budget, and nothing is left to trim: unmet is what is still over

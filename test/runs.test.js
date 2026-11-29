@@ -6,7 +6,7 @@ const http = require('node:http');
 const path = require('node:path');
 const express = require('express');
 const { mountApi } = require('../lib/api');
-const { createRunStore, RunError, RUNS_MAX_BYTES, MAX_ROWS } = require('../lib/runs');
+const { createRunStore, RunError, RUNS_MAX_BYTES, MAX_ROWS, MAX_PREDICTIONS } = require('../lib/runs');
 const { marketRegions } = require('../lib/sync');
 const exportPersist = require('../public/export-persist.js');
 const resultsCalc = require('../public/results-calc.js');
@@ -95,8 +95,9 @@ const copiedRow = (typeId, qty, over = {}) => {
 		...over,
 	};
 };
-const makeBody = ({ rows = [copiedRow(34, 100), copiedRow(35, 40)], copiedAt = T1, reportGeneratedAt = G1, route = ROUTE } = {}) =>
-	exportPersist.withId(exportPersist.buildRun({ copiedAt, reportGeneratedAt, route, horizonDays: 5, config: CONFIG, rows }));
+// allRows: every row of the table (the page's predictions); left out, the copied rows
+const makeBody = ({ rows = [copiedRow(34, 100), copiedRow(35, 40)], allRows, copiedAt = T1, reportGeneratedAt = G1, route = ROUTE } = {}) =>
+	exportPersist.withId(exportPersist.buildRun({ copiedAt, reportGeneratedAt, route, horizonDays: 5, config: CONFIG, rows, allRows }));
 
 // ---- public/export-persist.js
 
@@ -167,7 +168,7 @@ test('buildRun: the run as saved, rows of quantity 0 left out, totals summed fro
 	const run = exportPersist.buildRun({ copiedAt: T1, reportGeneratedAt: G1, route: { ...ROUTE, extra: 1 }, horizonDays: 5, config: { ...CONFIG, other: 2 }, rows });
 	assert.equal(JSON.stringify(rows), frozen, 'inputs are not modified');
 
-	assert.deepEqual(Object.keys(run), ['copiedAt', 'reportGeneratedAt', 'route', 'horizonDays', 'config', 'rows', 'totals', 'context']);
+	assert.deepEqual(Object.keys(run), ['copiedAt', 'reportGeneratedAt', 'route', 'horizonDays', 'config', 'rows', 'totals', 'predictions', 'context']);
 	assert.deepEqual(run.route, ROUTE);
 	assert.deepEqual(run.config, CONFIG);
 	assert.deepEqual(run.rows.map(r => r.typeId), [34, 35]);
@@ -214,6 +215,73 @@ test('buildRun: the run as saved, rows of quantity 0 left out, totals summed fro
 
 	assert.equal(exportPersist.buildRun({ copiedAt: T1, reportGeneratedAt: G1, route: ROUTE, horizonDays: 5, config: CONFIG, rows: [copiedRow(36, 0)] }), null, 'nothing to save');
 	assert.equal(exportPersist.buildRun({ copiedAt: T1, reportGeneratedAt: G1, route: ROUTE, horizonDays: 5, config: CONFIG, rows: [] }), null);
+});
+
+// The run's predictions: one entry per row the table had, copied or not, from the factor-1 report.
+test('buildRun: predictions for every row of the table from its factor-1 report, no context for the ones not copied', () => {
+	const report = (over = {}) => ({ volume: 55, costPerItemMil: 2.5, revenuePerItemMil: 3.5, sellPriceMil: 3.9, profitPerItemMil: 1, dailyProfitMil: 9, daysToClear: 7.5, dailyDemand: 4, competingVolume: 1, floored: false, stopReason: 'roi', horizonVolume: 80, roi: 1.4, activeDaysFraction: 0.62, rivals: 1.9, filteredReason: null, ...over });
+	// copied at factor 0.7: the report is the re-estimate for 40 units, the base the factor-1 recommendation of 55
+	const copiedBase = report();
+	const copiedReport = report({ volume: 40, costPerItemMil: 2, roi: 1.6, rivals: 0.5, dailyProfitMil: 8 });
+	const copied = copiedRow(35, 40, { base: copiedBase, report: copiedReport, factor: 0.7 });
+	const table = [
+		{ typeId: 35, name: 'Item 35', isAlwaysShow: false, base: copiedBase, report: copiedReport },
+		// shown but not copied
+		{ typeId: 36, name: 'Item 36', isAlwaysShow: false, base: report({ volume: 12, roi: 1.9 }), report: report({ volume: 12, roi: 1.9 }) },
+		// filtered out: 1 unit shown for its figures, the recommendation was to buy nothing
+		{ typeId: 37, name: 'Item 37', isAlwaysShow: false, base: report({ volume: 1, floored: true, filteredReason: 'nothing to buy', roi: 0.8, activeDaysFraction: null }), report: report({ volume: 1, floored: true, filteredReason: 'nothing to buy', roi: 0.8, activeDaysFraction: null }) },
+		// stocked (always-show), filtered by the old competition rule; its report, not its base, is at another factor
+		{ typeId: 38, name: 'Item 38', isAlwaysShow: true, base: report({ filteredReason: 'too much competition', share: 0.4, listRoi: 1.7 }), report: report({ volume: 80, filteredReason: 'too much competition', roi: 1.1 }) },
+		// a row handed over without a base falls back to its report
+		{ typeId: 39, name: 'Item 39', isAlwaysShow: false, report: report({ volume: 3, filteredReason: 'not profitable', daysToClear: NaN, rivals: '2', competingVolume: Infinity }) },
+		// a filteredReason that is not a text saves as null
+		{ typeId: 40, name: 'Item 40', isAlwaysShow: false, base: report({ filteredReason: '' }), report: report() },
+		{ typeId: 41, name: 'Item 41', isAlwaysShow: false, base: report({ filteredReason: 5 }), report: report() },
+	];
+	const frozen = JSON.stringify([copied, table]);
+	const run = exportPersist.buildRun({ copiedAt: T1, reportGeneratedAt: G1, route: ROUTE, horizonDays: 5, config: CONFIG, rows: [copied], allRows: table });
+	assert.equal(JSON.stringify([copied, table]), frozen, 'inputs are not modified');
+
+	assert.deepEqual(run.predictions.map(p => p.typeId), [35, 36, 37, 38, 39, 40, 41], 'every row of the table, in its order');
+	assert.deepEqual(run.rows.map(r => r.typeId), [35], 'the orders are the copied rows only');
+	assert.deepEqual(Object.keys(run.context), ['35'], 'no market context for a row that was not copied');
+	assert.deepEqual(exportPersist.PREDICTION_EXTRA_FIELDS, ['roi', 'activeDaysFraction', 'rivals', 'share', 'listRoi']);
+	assert.deepEqual(Object.keys(run.predictions[0]), ['typeId', 'name', 'isAlwaysShow', 'filteredReason', 'recommended', 'recommendation', ...exportPersist.PREDICTION_EXTRA_FIELDS]);
+	for (const key of exportPersist.PREDICTION_FIELDS) assert.equal(key in run.predictions[0], false, `${key} is the recommendation's, not repeated beside it`);
+
+	// the copied row: its prediction is the factor-1 base's, not the factor-0.7 report's the order was priced from
+	assert.deepEqual(run.predictions[0], {
+		typeId: 35, name: 'Item 35', isAlwaysShow: false, filteredReason: null, recommended: 55,
+		recommendation: { volume: 55, floored: false, stopReason: 'roi', horizonVolume: 80, costPerItemMil: 2.5, revenuePerItemMil: 3.5, sellPriceMil: 3.9, profitPerItemMil: 1, dailyProfitMil: 9, daysToClear: 7.5, dailyDemand: 4, competingVolume: 1 },
+		roi: 1.4, activeDaysFraction: 0.62, rivals: 1.9, share: null, listRoi: null,
+	});
+	assert.equal(run.rows[0].roi, undefined, 'the order rows are as they were');
+	assert.equal(run.rows[0].costPerItemMil, 2, 'a row keeps the figures of the quantity copied');
+	// a filtered row says why, and a floored one recommends 1 unit it flags as floored
+	assert.equal(run.predictions[2].filteredReason, 'nothing to buy');
+	assert.equal(run.predictions[2].recommendation.floored, true);
+	assert.equal(run.predictions[2].activeDaysFraction, null, 'a report without the figure saves null');
+	// a stocked row, with the base's share and ROI at the listing when a report has them
+	assert.equal(run.predictions[3].isAlwaysShow, true);
+	assert.equal(run.predictions[3].filteredReason, 'too much competition');
+	assert.equal(run.predictions[3].recommended, 55, 'the base, not the report at 80');
+	assert.equal(run.predictions[3].roi, 1.4);
+	assert.deepEqual([run.predictions[3].share, run.predictions[3].listRoi], [0.4, 1.7]);
+	// no base: the report; numbers that are not finite numbers save null
+	assert.equal(run.predictions[4].recommended, 3);
+	assert.equal(run.predictions[4].filteredReason, 'not profitable');
+	assert.deepEqual([run.predictions[4].rivals, run.predictions[4].recommendation.daysToClear, run.predictions[4].recommendation.competingVolume], [null, null, null]);
+	assert.deepEqual([run.predictions[5].filteredReason, run.predictions[6].filteredReason], [null, null]);
+	assert.equal(JSON.stringify(run.predictions).includes('NaN'), false);
+
+	// a page that passes no allRows predicts the rows it copies
+	const same = exportPersist.buildRun({ copiedAt: T1, reportGeneratedAt: G1, route: ROUTE, horizonDays: 5, config: CONFIG, rows: [copied] });
+	assert.deepEqual(same.predictions.map(p => p.typeId), [35]);
+	// a table with no copied quantity still saves nothing
+	assert.equal(exportPersist.buildRun({ copiedAt: T1, reportGeneratedAt: G1, route: ROUTE, horizonDays: 5, config: CONFIG, rows: [copiedRow(36, 0)], allRows: table }), null);
+	// a row with no report at all is not a prediction
+	const orphan = exportPersist.buildRun({ copiedAt: T1, reportGeneratedAt: G1, route: ROUTE, horizonDays: 5, config: CONFIG, rows: [copied], allRows: [...table, { typeId: 42, name: 'Item 42' }] });
+	assert.equal(orphan.predictions.length, 7);
 });
 
 test('withId puts the id first and matches runId', async () => {
@@ -280,7 +348,7 @@ test('the saved file: exact shape, the context of every copied row, private mode
 	await app.post('/api/runs', body);
 	const saved = app.read(body.id);
 
-	assert.deepEqual(Object.keys(saved), ['id', 'copiedAt', 'reportGeneratedAt', 'route', 'horizonDays', 'config', 'rows', 'totals', 'lastCopiedAt', 'copyCount', 'context']);
+	assert.deepEqual(Object.keys(saved), ['id', 'copiedAt', 'reportGeneratedAt', 'route', 'horizonDays', 'config', 'rows', 'totals', 'predictions', 'lastCopiedAt', 'copyCount', 'context']);
 	assert.equal(saved.id, body.id);
 	assert.equal(saved.copiedAt, T1);
 	assert.equal(saved.reportGeneratedAt, G1);
@@ -289,6 +357,7 @@ test('the saved file: exact shape, the context of every copied row, private mode
 	assert.deepEqual(saved.config, CONFIG);
 	assert.deepEqual(saved.rows, body.rows);
 	assert.deepEqual(saved.totals, body.totals);
+	assert.deepEqual(saved.predictions, body.predictions);
 	assert.equal(saved.lastCopiedAt, T1);
 	assert.equal(saved.copyCount, 1);
 	assert.deepEqual(Object.keys(saved.context).sort(), ['34', '35'], 'a context for every copied row');
@@ -417,6 +486,159 @@ test('a row\'s observed figures are saved with it, in order; a row without them 
 	assert.equal(listed[0].rows[0].avgDaysIdle, 2.1, 'GET answers them too');
 });
 
+// ---- predictions: every row of the table, not only the copied ones
+
+// The rows of a table beyond the two copied ones: a shown one, a filtered one and a stocked one.
+const tableRows = () => {
+	const base = (over = {}) => ({ volume: 12, costPerItemMil: 1.1, revenuePerItemMil: 1.9, sellPriceMil: 2.1, profitPerItemMil: 0.8, dailyProfitMil: 4, daysToClear: 3, dailyDemand: 5, competingVolume: 1, floored: false, stopReason: 'horizon', horizonVolume: 12, roi: 1.7, activeDaysFraction: 0.9, rivals: 0.4, filteredReason: null, ...over });
+	return [
+		{ typeId: 36, name: 'Item 36', isAlwaysShow: false, base: base(), report: base() },
+		{ typeId: 37, name: 'Item 37', isAlwaysShow: false, base: base({ volume: 1, floored: true, filteredReason: 'nothing to buy', roi: 0.7 }), report: base({ volume: 1, floored: true, filteredReason: 'nothing to buy', roi: 0.7 }) },
+		{ typeId: 38, name: 'Item 38', isAlwaysShow: true, base: base({ volume: 0, filteredReason: 'not profitable' }), report: base({ volume: 0, filteredReason: 'not profitable' }) },
+	];
+};
+test('buildRun: at most MAX_PREDICTIONS predictions, the filtered rows dropped first (the last in the table first), the table order kept', () => {
+	assert.equal(exportPersist.MAX_PREDICTIONS, MAX_PREDICTIONS);
+	const report = (over = {}) => ({ volume: 5, costPerItemMil: 2, revenuePerItemMil: 3, sellPriceMil: 3.3, profitPerItemMil: 1, dailyProfitMil: 2, daysToClear: 4, dailyDemand: 2, competingVolume: 0, floored: false, stopReason: 'horizon', horizonVolume: 5, roi: 1.5, activeDaysFraction: 0.5, rivals: 0.2, filteredReason: null, ...over });
+	const rowOf = (typeId, filtered) => ({ typeId, name: `Item ${typeId}`, isAlwaysShow: false, base: report(filtered ? { volume: 1, floored: true, filteredReason: 'nothing to buy' } : {}), report: report() });
+	// 1,001 filtered rows first, then 5,000 shown: one over the cap
+	const table = [];
+	for (let typeId = 1; typeId <= 1001; typeId++) table.push(rowOf(typeId, true));
+	for (let typeId = 1002; typeId <= 6001; typeId++) table.push(rowOf(typeId, false));
+	const copied = copiedRow(1002, 5, { base: table[1001].base, report: table[1001].report });
+	const run = exportPersist.buildRun({ copiedAt: T1, reportGeneratedAt: G1, route: ROUTE, horizonDays: 5, config: CONFIG, rows: [copied], allRows: table });
+	assert.equal(run.predictions.length, MAX_PREDICTIONS);
+	assert.equal(run.predictions.filter(p => p.filteredReason === null).length, 5000, 'every shown row is kept');
+	assert.equal(run.predictions.filter(p => p.filteredReason !== null).length, 1000, 'the filtered rows fill what is left');
+	assert.equal(run.predictions.some(p => p.typeId === 1001), false, 'the last filtered row in the table is the one dropped');
+	assert.deepEqual(run.predictions.slice(0, 3).map(p => p.typeId), [1, 2, 3], 'the table order is kept');
+	assert.equal(run.predictions[run.predictions.length - 1].typeId, 6001);
+	// shown rows alone over the cap: the last of them go
+	const allShown = [];
+	for (let typeId = 1; typeId <= MAX_PREDICTIONS + 2; typeId++) allShown.push(rowOf(typeId, false));
+	const run2 = exportPersist.buildRun({ copiedAt: T1, reportGeneratedAt: G1, route: ROUTE, horizonDays: 5, config: CONFIG, rows: [copiedRow(1, 5, { base: allShown[0].base, report: allShown[0].report })], allRows: allShown });
+	assert.equal(run2.predictions.length, MAX_PREDICTIONS);
+	assert.equal(run2.predictions[MAX_PREDICTIONS - 1].typeId, MAX_PREDICTIONS);
+	// under the cap nothing changes
+	assert.equal(exportPersist.buildRun({ copiedAt: T1, reportGeneratedAt: G1, route: ROUTE, horizonDays: 5, config: CONFIG, rows: [copied], allRows: table.slice(0, 10) }).predictions.length, 10);
+});
+
+const makeBodyWithTable = async (over = {}) => {
+	const rows = [copiedRow(34, 100), copiedRow(35, 40)];
+	return makeBody({ rows, allRows: [...rows, ...tableRows()], ...over });
+};
+
+test('predictions: the page\'s run keeps every row of the table, copied or not, in the saved file', async (t) => {
+	const app = await startApp(t);
+	const body = await makeBodyWithTable();
+	assert.deepEqual(body.predictions.map(p => p.typeId), [34, 35, 36, 37, 38]);
+	assert.deepEqual(body.rows.map(r => r.typeId), [34, 35], 'the orders are the copied rows');
+	const res = await app.post('/api/runs', body);
+	assert.equal(res.status, 201, res.text);
+
+	const saved = app.read(body.id);
+	assert.deepEqual(saved.predictions, body.predictions);
+	assert.deepEqual(saved.predictions[3], {
+		typeId: 37, name: 'Item 37', isAlwaysShow: false, filteredReason: 'nothing to buy', recommended: 1,
+		recommendation: { volume: 1, floored: true, stopReason: 'horizon', horizonVolume: 12, costPerItemMil: 1.1, revenuePerItemMil: 1.9, sellPriceMil: 2.1, profitPerItemMil: 0.8, dailyProfitMil: 4, daysToClear: 3, dailyDemand: 5, competingVolume: 1 },
+		roi: 0.7, activeDaysFraction: 0.9, rivals: 0.4, share: null, listRoi: null,
+	});
+	assert.equal(saved.predictions[4].isAlwaysShow, true);
+	assert.deepEqual(Object.keys(saved.context).sort(), ['34', '35'], 'context stays keyed by the copied rows');
+	assert.deepEqual(saved.rows.map(r => r.typeId), [34, 35]);
+	// GET leaves them out unless asked: they are the bulk of a run once the context is gone, and no page reads them
+	const plain = (await app.get('/api/runs')).json[0];
+	assert.equal('predictions' in plain, false);
+	assert.deepEqual(Object.keys(plain), ['id', 'copiedAt', 'reportGeneratedAt', 'route', 'horizonDays', 'config', 'rows', 'totals', 'lastCopiedAt', 'copyCount']);
+	assert.equal('predictions' in (await app.get('/api/runs?context=1')).json[0], false, 'the context is a separate ask');
+	assert.equal('predictions' in (await app.get('/api/runs?predictions=0')).json[0], false);
+	assert.equal('predictions' in (await app.get('/api/runs?predictions=true')).json[0], false, 'only 1 asks, as for the context');
+	const asked = (await app.get('/api/runs?predictions=1')).json[0];
+	assert.deepEqual(asked.predictions, body.predictions);
+	assert.equal('context' in asked, false, 'asking for the predictions does not bring the context');
+	assert.deepEqual(Object.keys(asked), ['id', 'copiedAt', 'reportGeneratedAt', 'route', 'horizonDays', 'config', 'rows', 'totals', 'predictions', 'lastCopiedAt', 'copyCount']);
+	const both = (await app.get('/api/runs?context=1&predictions=1')).json[0];
+	assert.deepEqual([both.predictions, Object.keys(both.context).sort()], [body.predictions, ['34', '35']]);
+	// the store's own list takes the same two options
+	const store = createRunStore({ dataDir: app.dataDir, log: makeLog() });
+	assert.equal('predictions' in store.list()[0], false);
+	assert.deepEqual(store.list({ predictions: true })[0].predictions, body.predictions);
+	assert.deepEqual(store.list({ predictions: true, context: true })[0].predictions, body.predictions);
+});
+
+test('predictions: a run without them (an older page) still saves, and has none', async (t) => {
+	const app = await startApp(t);
+	const body = await makeBody();
+	delete body.predictions;
+	const res = await app.post('/api/runs', body);
+	assert.equal(res.status, 201, res.text);
+	const saved = app.read(body.id);
+	assert.equal('predictions' in saved, false, 'absent, not an empty list: a table with no rows is not the same as an older page');
+	assert.deepEqual(Object.keys(saved), ['id', 'copiedAt', 'reportGeneratedAt', 'route', 'horizonDays', 'config', 'rows', 'totals', 'lastCopiedAt', 'copyCount', 'context']);
+	assert.equal('predictions' in (await app.get('/api/runs?predictions=1')).json[0], false, 'asked for, still none');
+	// an empty list is a table with nothing in it, and is kept as that
+	const empty = await makeBody({ copiedAt: T2, reportGeneratedAt: G2 });
+	empty.predictions = [];
+	assert.equal((await app.post('/api/runs', empty)).status, 201);
+	assert.deepEqual(app.read(empty.id).predictions, []);
+});
+
+test('predictions: only the known keys are kept, in the page\'s order', async (t) => {
+	const app = await startApp(t);
+	const body = await makeBodyWithTable();
+	const noisy = structuredClone(body);
+	// the flat prediction fields an earlier page sent beside the recommendation are accepted and dropped, whatever they hold
+	const flat = Object.fromEntries(exportPersist.PREDICTION_FIELDS.map(key => [key, key === 'daysToClear' ? 'later' : 1]));
+	noisy.predictions[2] = { extra: 'x', ...noisy.predictions[2], ...flat, other: { deep: 1 } };
+	noisy.predictions[2].recommendation.extra = 'y';
+	assert.equal((await app.post('/api/runs', noisy)).status, 201);
+	const saved = app.read(body.id);
+	assert.deepEqual(saved.predictions[2], body.predictions[2]);
+	assert.deepEqual(Object.keys(saved.predictions[2]), ['typeId', 'name', 'isAlwaysShow', 'filteredReason', 'recommended', 'recommendation', ...exportPersist.PREDICTION_EXTRA_FIELDS]);
+	assert.deepEqual(saved.predictions[2].recommendation, body.predictions[2].recommendation);
+});
+
+test('predictions: the run id covers the copied rows only, so other predictions are the same run and bump copyCount', async (t) => {
+	const app = await startApp(t);
+	const plain = await makeBody();
+	const table = await makeBodyWithTable();
+	const other = await makeBodyWithTable({ allRows: tableRows() });
+	assert.equal(table.id, plain.id);
+	assert.equal(other.id, plain.id);
+	assert.notDeepEqual(table.predictions, plain.predictions);
+	assert.equal(await exportPersist.runId({ ...table, predictions: [] }), table.id);
+
+	assert.equal((await app.post('/api/runs', plain)).status, 201);
+	const again = await app.post('/api/runs', { ...table, copiedAt: T2 });
+	assert.deepEqual(again.json, { id: plain.id, created: false, copyCount: 2, lastCopiedAt: T2 });
+	assert.equal((await app.post('/api/runs', { ...other, copiedAt: T3 })).json.copyCount, 3);
+	assert.deepEqual(app.files(), [`${plain.id}.json`]);
+	// the file is the first copy's, as for the rows: a later copy only moves the counters
+	assert.deepEqual(app.read(plain.id).predictions, plain.predictions);
+});
+
+test('predictions: at most MAX_PREDICTIONS, and a run of that many fits RUNS_MAX_BYTES', async (t) => {
+	assert.equal(MAX_PREDICTIONS, 6000);
+	const app = await startApp(t);
+	const body = await makeBody();
+	const entry = structuredClone(body.predictions[0]);
+	const make = (n) => Array.from({ length: n }, (_, i) => ({ ...entry, typeId: 100000 + i, name: `Item ${100000 + i}` }));
+
+	const tooMany = await app.post('/api/runs', { ...body, predictions: Array.from({ length: MAX_PREDICTIONS + 1 }, () => ({})) });
+	assert.equal(tooMany.status, 400);
+	assert.match(tooMany.json.detail, /predictions has more than 6000 entries/);
+	assert.deepEqual(app.files(), []);
+
+	// an entry is the recommendation (its figures once) and five extras: well under 500 bytes, about 440 with real names and figures
+	assert.ok(JSON.stringify(entry).length < 500, `${JSON.stringify(entry).length} bytes an entry`);
+	const full = { ...body, predictions: make(MAX_PREDICTIONS) };
+	const res = await app.post('/api/runs', full);
+	assert.equal(res.status, 201, res.text);
+	assert.equal(app.read(body.id).predictions.length, MAX_PREDICTIONS);
+	const size = fs.statSync(path.join(app.runsDir, `${body.id}.json`)).size;
+	assert.ok(size < RUNS_MAX_BYTES * 0.75, `the saved file (${size} bytes) leaves room for rows and context under the size limit`);
+});
+
 // ---- validation
 
 const bodyCases = [
@@ -473,6 +695,25 @@ const bodyCases = [
 	['history that is not a list', b => { b.context[34].history = 'x'; }, /history/],
 	['history of 401 days', b => { b.context[34].history = Array.from({ length: 401 }, () => day('2026-11-18')); }, /more than 400/],
 	['a history date that is a number', b => { b.context[34].history[0].date = 20261118; }, /date/],
+	['predictions that are not an array', b => { b.predictions = {}; }, /predictions must be an array/],
+	['predictions that are null', b => { b.predictions = null; }, /predictions must be an array/],
+	['a prediction that is not an object', b => { b.predictions[0] = 5; }, /predictions\[0\]/],
+	['a prediction with a typeId of 0', b => { b.predictions[0].typeId = 0; }, /predictions\[0\]\.typeId/],
+	['a prediction with an empty name', b => { b.predictions[1].name = ''; }, /predictions\[1\]\.name/],
+	['a prediction with isAlwaysShow as text', b => { b.predictions[0].isAlwaysShow = 'false'; }, /predictions\[0\]\.isAlwaysShow/],
+	['a prediction without isAlwaysShow', b => { delete b.predictions[0].isAlwaysShow; }, /predictions\[0\]\.isAlwaysShow/],
+	['a prediction with a filteredReason that is a number', b => { b.predictions[0].filteredReason = 5; }, /predictions\[0\]\.filteredReason/],
+	['a prediction with an empty filteredReason', b => { b.predictions[0].filteredReason = ''; }, /predictions\[0\]\.filteredReason/],
+	['a prediction with recommended 2.5', b => { b.predictions[0].recommended = 2.5; }, /predictions\[0\]\.recommended/],
+	['a prediction recommendation floored as text', b => { b.predictions[0].recommendation.floored = 'no'; }, /predictions\[0\]\.recommendation\.floored/],
+	['a prediction recommendation stopReason that is not one', b => { b.predictions[1].recommendation.stopReason = 'maybe'; }, /predictions\[1\]\.recommendation\.stopReason/],
+	['a prediction roi as text', b => { b.predictions[0].roi = '1.4'; }, /predictions\[0\]\.roi/],
+	['a prediction share as text', b => { b.predictions[1].share = '0.4'; }, /predictions\[1\]\.share/],
+	['a prediction listRoi that is an object', b => { b.predictions[0].listRoi = {}; }, /predictions\[0\]\.listRoi/],
+	['a prediction recommendation field as text', b => { b.predictions[0].recommendation.daysToClear = '5'; }, /predictions\[0\]\.recommendation\.daysToClear/],
+	['a prediction recommendation field missing', b => { delete b.predictions[1].recommendation.dailyDemand; }, /predictions\[1\]\.recommendation\.dailyDemand/],
+	['a prediction recommendation volume of 2.5', b => { b.predictions[0].recommendation.volume = 2.5; }, /predictions\[0\]\.recommendation\.volume/],
+	['a type listed twice in predictions', b => { b.predictions[1].typeId = b.predictions[0].typeId; }, /predictions\[1\]\.typeId .* listed twice/],
 ];
 for (const [label, mutate, detail] of bodyCases) {
 	test(`POST /api/runs refuses ${label} with 400 and saves nothing`, async (t) => {
@@ -574,6 +815,7 @@ test('GET /api/runs lists the runs most recently copied first, without the conte
 	let list = (await app.get('/api/runs')).json;
 	assert.deepEqual(list.map(r => r.id), [b.id, a.id]);
 	assert.equal('context' in list[0], false);
+	assert.equal('predictions' in list[0], false, 'nor the predictions');
 	assert.deepEqual(Object.keys(list[0]), ['id', 'copiedAt', 'reportGeneratedAt', 'route', 'horizonDays', 'config', 'rows', 'totals', 'lastCopiedAt', 'copyCount']);
 	assert.equal(list[1].copyCount, 1);
 
@@ -650,7 +892,7 @@ test('the storage budget reads each run\'s context size and can drop a context, 
 	const dataDir = tmpDataDir(t);
 	const store = createRunStore({ dataDir, log: makeLog() });
 	assert.deepEqual(store.contexts(), []);
-	const first = await makeBody();
+	const first = await makeBodyWithTable();
 	await store.save(first);
 	const second = await makeBody({ copiedAt: T2, reportGeneratedAt: G2 });
 	await store.save(second);
@@ -661,13 +903,16 @@ test('the storage budget reads each run\'s context size and can drop a context, 
 
 	const freed = store.trimContext(first.id, { at: '2026-11-25T12:00:00.000Z' });
 	assert.equal(freed, sizes[0].bytes);
-	const trimmed = store.list({ context: true }).find(run => run.id === first.id);
+	const trimmed = store.list({ context: true, predictions: true }).find(run => run.id === first.id);
 	assert.deepEqual(trimmed.context, {});
 	assert.equal(trimmed.contextTrimmedAt, '2026-11-25T12:00:00.000Z');
 	assert.equal(trimmed.rows.length, first.rows.length, 'the rows stay');
+	assert.deepEqual(trimmed.predictions, first.predictions, 'the predictions stay: the backtest needs them after the context is gone');
+	assert.equal(trimmed.predictions.length, 5, 'those of the rows that were not copied too');
 	assert.deepEqual(store.contexts().map(run => run.id), [second.id], 'a run without a context is not counted');
 	assert.equal(store.trimContext(first.id, { at: '2026-11-25T13:00:00.000Z' }), 0, 'nothing left to drop');
 	// copied again later: the counters move, the context stays dropped
 	assert.equal((await store.save({ ...first, copiedAt: T3 })).copyCount, 2);
 	assert.deepEqual(store.list({ context: true }).find(run => run.id === first.id).context, {});
+	assert.deepEqual(store.list({ predictions: true }).find(run => run.id === first.id).predictions, first.predictions, 'and after another copy');
 });

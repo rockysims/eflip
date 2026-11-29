@@ -20,9 +20,12 @@ summary, then a plan amendment); fetching anything but public history.
   activeDaysFraction, rivals, share, listRoi, …PREDICTION_FIELDS}`, numbers or null; no market
   context for rows that were not copied (`context` stays keyed by the copied rows). `rows`
   (the orders) is unchanged, so every reader of runs keeps working.
-- Size: about 150 bytes a row; `MAX_PREDICTIONS = 6000`; `RUNS_MAX_BYTES` (4 MB) holds. `lib/runs.js`
-  validates the array (absent allowed for older pages) and keeps it when the storage budget trims
-  `context`. Tests in `test/runs.test.js` and the persist tests.
+- Size: about 450 bytes an entry as built (the figures live in `recommendation` only, not repeated
+  flat beside it); `MAX_PREDICTIONS = 6000` (2.6 MB), the page capping at the same figure with the
+  filtered rows dropped first so a huge table still saves; `RUNS_MAX_BYTES` (4 MB) holds.
+  `lib/runs.js` validates the array (absent allowed for older pages) and keeps it when the storage
+  budget trims `context`; the run list leaves `predictions` out unless `?predictions=1`, so the
+  results page's reads stay small. Tests in `test/runs.test.js` and `test/storage.test.js`.
 - README: the run file's shape.
 
 ## P5.2 — `scripts/backtest.js` (opus) and `public/backtest-calc.js` (pure scoring, tested)

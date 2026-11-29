@@ -43,6 +43,15 @@
 	// The "sold before" fields a run keeps per row, after the observed ones: the units of the type the linked
 	// characters sold at the destination in the last 90 days (POST /api/sold-before), null when none or unknown.
 	const SOLD_FIELDS = Object.freeze(['soldBeforeUnits']);
+	// What a saved prediction (the run's `predictions`, one per table row) keeps beside the recommendation (which
+	// already holds the PREDICTION_FIELDS, so they are not repeated): the factor-1 report's ROI, the share of the
+	// days considered that had trades, and the expected rivals, then the share of demand and the ROI at the listing
+	// price. The last two do not exist in a report yet (later milestones add them), so they save as null until then.
+	const PREDICTION_EXTRA_FIELDS = Object.freeze(['roi', 'activeDaysFraction', 'rivals', 'share', 'listRoi']);
+	// How many predictions a run keeps (lib/runs.js refuses more): every row of the table, not only the copied
+	// ones, and the export triage can leave a few thousand. Past the cap the rows the filters hid go first,
+	// so a huge table still saves and the rows that were shown are all there.
+	const MAX_PREDICTIONS = 6000;
 	// Which limit bound the volume of a saved recommendation (estimate.js stopReason).
 	const STOP_REASONS = Object.freeze(['horizon', 'roi', 'book', 'cost', 'target']);
 	const CONFIG_FIELDS = Object.freeze(['SELL_TAX', 'SALES_TAX', 'BROKER_FEE', 'HAULING_REWARD_FRACTION', 'MIN_ROI']);
@@ -120,6 +129,36 @@
 		...Object.fromEntries(PREDICTION_FIELDS.map(key => [key, numOrNull(base[key])]))
 	});
 
+	// One entry of a run's `predictions`: what the table showed for a row at the copy, from its factor-1
+	// recommendation (the row's own quantity is a copy-time choice, so the factored report is not the prediction).
+	// A row of the table the copy did not pick is here too, so the backtest can score rejected items. The
+	// prediction fields are the recommendation's only: a second flat copy would make each entry about 40 % bigger.
+	const predictionOf = (row) => {
+		const base = row.base || row.report;
+		return {
+			typeId: row.typeId,
+			name: row.name,
+			isAlwaysShow: row.isAlwaysShow === true,
+			filteredReason: typeof base.filteredReason === 'string' && base.filteredReason !== '' ? base.filteredReason : null,
+			recommended: base.volume,
+			recommendation: recommendationOf(base),
+			...Object.fromEntries(PREDICTION_EXTRA_FIELDS.map(key => [key, numOrNull(base[key])]))
+		};
+	};
+
+	// At most MAX_PREDICTIONS, in the table's order. Over the cap the filtered rows go first, the last ones in the
+	// table before the earlier ones; only when the shown rows alone exceed the cap are the last of them dropped.
+	const capPredictions = (predictions) => {
+		if (predictions.length <= MAX_PREDICTIONS) return predictions;
+		const shown = predictions.filter(p => p.filteredReason === null).length;
+		let hiddenLeft = Math.max(0, MAX_PREDICTIONS - shown);
+		return predictions.filter(p => {
+			if (p.filteredReason === null) return true;
+			if (hiddenLeft > 0) { hiddenLeft--; return true; }
+			return false;
+		}).slice(0, MAX_PREDICTIONS);
+	};
+
 	// The run to save, without its id (add it with `withId`). Synchronous, so it reads the page's
 	// state at the moment of the click. Input:
 	//   copiedAt, reportGeneratedAt: ISO strings (toISOString)
@@ -131,8 +170,11 @@
 	//     same object at factor 1); a row without base falls back to report. A row keeps its report's
 	//     OBSERVED_FIELDS after the prediction fields, then its soldBefore ({units, ...} or null) as
 	//     SOLD_FIELDS.
-	// Rows of quantity 0 are no order and are left out; null when nothing is left to save.
-	const buildRun = ({ copiedAt, reportGeneratedAt, route, horizonDays, config, rows }) => {
+	//   allRows: every row the table had at the copy, shown, filtered and stocked alike, {typeId, name,
+	//     isAlwaysShow, base, report}; they become `predictions`, with no market context (that stays keyed by
+	//     the copied rows). Left out, the copied rows are the table's rows.
+	// Rows of quantity 0 are no order and are left out of `rows`; null when nothing is left to save.
+	const buildRun = ({ copiedAt, reportGeneratedAt, route, horizonDays, config, rows, allRows = rows }) => {
 		const kept = rows.filter(row => row.qty >= 1);
 		if (kept.length === 0) return null;
 		const cost = kept.reduce((sum, row) => sum + row.orderCostMil, 0);
@@ -166,6 +208,7 @@
 				profitMil: round6(revenue - cost),
 				km3: round6(kept.reduce((sum, row) => sum + row.km3, 0))
 			},
+			predictions: capPredictions(allRows.filter(row => row.base || row.report).map(predictionOf)),
 			context
 		};
 	};
@@ -193,6 +236,8 @@
 		ORDER_FIELDS,
 		HISTORY_FIELDS,
 		PREDICTION_FIELDS,
+		PREDICTION_EXTRA_FIELDS,
+		MAX_PREDICTIONS,
 		OBSERVED_FIELDS,
 		SOLD_FIELDS,
 		STOP_REASONS,
