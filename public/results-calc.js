@@ -447,6 +447,7 @@
 			}
 		}
 		rates.sort((a, b) => a.ms - b.ms);
+		ctx.taxRates = rates; // oldest first: feeRatesOf reads the newest pair
 		ctx.observedTaxRate = rates.length > 0 ? rates[rates.length - 1].rate : opt.SALES_TAX;
 		ctx.taxOf = (sell) => {
 			const hit = ctx.taxBySell.get(sellKey(sell));
@@ -1321,6 +1322,7 @@
 			uncoveredSells: uncovered.map(u => ({ sellTxId: u.sell.transaction_id, characterId: u.sell.characterId, typeId: u.sell.type_id, date: iso(u.sell.ms), qty: u.qty, unitPrice: u.sell.unit_price })),
 			warnings: [...ctx.warnings, ...unsourcedWarnings(ctx, batches)],
 			observedTaxRate: ctx.observedTaxRate,
+			feeRates: feeRatesOf(ctx),
 			facts: {
 				sells,
 				fees,
@@ -1491,6 +1493,42 @@
 			feeTotal: sum(r.fees, f => -f.amount),
 			relistCount: Math.max(0, r.fees.length - 1)
 		}));
+
+	// feeRates: the rates the newest rows of the ledger show, for the export page's estimate (the most recent
+	// rate, never an average: the rate moves with the seller's skills and standings). Both read what the rules
+	// above already matched and change none of them.
+	//   salesTax: the newest sell whose transaction_tax row was paired (rule 4): tax / (price x quantity).
+	//   listing: the newest sell order at D whose first matched brokers_fee is its listing (rule 5): the fee /
+	//     (the order's price at listing x volume_total). The price at listing is that of the order's first
+	//     price-path entry, when the fee was charged for that very placement (its `issued` is the order's
+	//     earliest and within brokerMatchSeconds of the fee row). When the fee belongs to a later action (the
+	//     placement's own fee row is not in the ledger) the order's current price stands in and `approx` is true.
+	// null when no pair exists. `at` is the sale's time for the tax and the fee row's time for the listing.
+	const feeRatesOf = (ctx) => {
+		const pair = ctx.taxRates.length > 0 ? ctx.taxRates[ctx.taxRates.length - 1] : null;
+		const salesTax = pair === null ? null : { rate: pair.rate, at: iso(pair.ms), characterId: pair.characterId };
+		let newest = null;
+		if (ctx.D !== null) {
+			const windowMs = ctx.opt.brokerMatchSeconds * 1000;
+			for (const rec of ctx.orders.values()) {
+				if (rec.isBuy || !(rec.duration > 0) || rec.locationId !== ctx.D || rec.fees.length === 0) continue;
+				const fee = rec.fees[0]; // sorted by time in matchBrokerFees
+				if (!(fee.amount < 0)) continue;
+				const issued = rec.path.map(p => p.issuedMs).filter(ms => ms !== null);
+				const firstIssued = issued.length > 0 ? Math.min(...issued) : null;
+				const placed = firstIssued !== null && Math.abs(firstIssued - fee.ms) <= windowMs;
+				const price = placed ? rec.path.find(p => p.issuedMs === firstIssued).price : rec.price;
+				if (!(typeof price === 'number' && price > 0 && typeof rec.volumeTotal === 'number' && rec.volumeTotal > 0)) continue;
+				if (newest !== null && (fee.ms < newest.ms || (fee.ms === newest.ms && rec.orderId < newest.orderId))) continue;
+				newest = { ms: fee.ms, orderId: rec.orderId, characterId: rec.characterId, rate: -fee.amount / (price * rec.volumeTotal), approx: !placed };
+			}
+		}
+		const listing = newest === null ? null : {
+			rate: newest.rate, at: iso(newest.ms), characterId: newest.characterId, orderId: newest.orderId,
+			...(newest.approx ? { approx: true } : {})
+		};
+		return { salesTax, listing };
+	};
 
 	//--- entry point
 

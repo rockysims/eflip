@@ -418,6 +418,105 @@ test('order states: filled = expired with volume_remain 0, ran out = keeps volum
 	assert.equal(r.totals.ordersPlaced, 5);
 });
 
+//--- fee rates: the newest rows' rates for the export page's estimate
+
+test('fee rates, sales tax: the newest paired sale\'s rate, not an average; a sale with no tax row never counts; null without a pair', () => {
+	const f = makeFixture();
+	f.buy(SELLER, { type: T1, qty: 100, price: 1, date: at('11-01T00:00:00') });
+	f.sell(SELLER, { type: T1, qty: 1, price: 1000000, date: at('11-05T10:00:00'), rate: 0.075 });
+	f.sell(SELLER, { type: T1, qty: 1, price: 2000000, date: at('11-12T11:00:00'), rate: 0.0375 });
+	f.sell(SELLER, { type: T1, qty: 1, price: 500000, date: at('11-14T09:00:00'), noTax: true }); // newer, unpaired: its tax is estimated
+	const r = f.compute();
+	assert.deepEqual(r.feeRates.salesTax, { rate: 0.0375, at: at('11-12T11:00:00'), characterId: SELLER });
+	approx(r.feeRates.salesTax.rate, r.observedTaxRate, 1e-12);
+	assert.equal(r.feeRates.listing, null, 'no listing fee in this ledger');
+
+	const bare = makeFixture();
+	bare.buy(SELLER, { type: T1, qty: 5, price: 1, date: at('11-01T00:00:00') });
+	bare.sell(SELLER, { type: T1, qty: 1, price: 1000000, date: at('11-05T10:00:00'), noTax: true });
+	const none = bare.compute();
+	assert.deepEqual(none.feeRates, { salesTax: null, listing: null });
+	assert.equal(none.observedTaxRate, 0.08, 'the accounting still falls back to its default; feeRates says there was no pair');
+});
+
+test('fee rates, sales tax: the newest pair of the pool, whichever linked character made it', () => {
+	const f = makeFixture({ extraLinked: [SELLER_2] });
+	f.buy(SELLER, { type: T1, qty: 5, price: 1, date: at('11-01T00:00:00') });
+	f.buy(SELLER_2, { type: T1, qty: 5, price: 1, date: at('11-01T00:00:00') });
+	f.sell(SELLER, { type: T1, qty: 1, price: 1000000, date: at('11-12T10:00:00'), rate: 0.0375 });
+	f.sell(SELLER_2, { type: T1, qty: 1, price: 1000000, date: at('11-13T10:00:00'), rate: 0.021 });
+	const r = f.compute();
+	assert.deepEqual(r.feeRates.salesTax, { rate: 0.021, at: at('11-13T10:00:00'), characterId: SELLER_2 });
+	// a character on its own is read for its own newest pair (lib/fee-rates.js picks one that way)
+	assert.deepEqual(f.compute({ characterIds: [SELLER] }).feeRates.salesTax, { rate: 0.0375, at: at('11-12T10:00:00'), characterId: SELLER });
+});
+
+test('fee rates, listing: the newest sell order at D, its first fee over its price at listing x volume_total; relists, buy orders and other stations never count', () => {
+	const f = makeFixture();
+	f.buy(SELLER, { type: T1, qty: 100, price: 1, date: at('11-01T00:00:00') });
+	// An older listing: 10 units at 1M, fee 240k = 2.4 %.
+	const older = f.orderRow({ type: T1, price: 1000000, total: 10, remain: 10, issued: at('11-03T15:00:00') });
+	f.snapshot(SELLER, { syncedAt: at('11-03T16:00:00'), orders: [older] });
+	f.fee(SELLER, { date: at('11-03T15:00:00'), amount: 240000 });
+	// The newest listing: 20 units at 500k, fee 150k = 1.5 %; relisted a day later at 450k for another 90k.
+	const o2 = f.orderRow({ type: T1, price: 500000, total: 20, remain: 20, issued: at('11-10T08:00:00') });
+	f.snapshot(SELLER, { syncedAt: at('11-10T09:00:00'), orders: [o2] });
+	f.fee(SELLER, { date: at('11-10T08:00:01'), amount: 150000 });
+	const o2b = { ...o2, issued: at('11-11T08:00:00'), price: 450000 };
+	f.snapshot(SELLER, { syncedAt: at('11-11T09:00:00'), orders: [o2b] });
+	f.fee(SELLER, { date: at('11-11T08:00:00'), amount: 90000 });
+	// Newer still, but not a sell order at D: another station's sell order and a buy order.
+	const elsewhere = f.orderRow({ type: T1, price: 100000, total: 10, remain: 10, issued: at('11-12T08:00:00'), loc: ELSEWHERE });
+	const buyOrder = f.orderRow({ type: T1, price: 100000, total: 10, remain: 10, issued: at('11-12T09:00:00'), buy: true });
+	f.snapshot(SELLER, { syncedAt: at('11-12T10:00:00'), orders: [o2b, elsewhere, buyOrder] });
+	f.fee(SELLER, { date: at('11-12T08:00:00'), amount: 77777 });
+	f.fee(SELLER, { date: at('11-12T09:00:00'), amount: 88888 });
+	const r = f.compute();
+
+	assert.deepEqual(r.feeRates.listing, { rate: 0.015, at: at('11-10T08:00:01'), characterId: SELLER, orderId: o2.order_id });
+	assert.equal('approx' in r.feeRates.listing, false, 'the first path entry is the placement itself');
+	assert.equal(r.feeRates.salesTax, null);
+	const kinds = new Map(r.facts.relists.map(x => [x.orderId, x.fees.map(fee => fee.kind)]));
+	assert.deepEqual(kinds.get(o2.order_id), ['listing', 'relist']);
+	assert.deepEqual(kinds.get(elsewhere.order_id), ['otherOrder']);
+});
+
+test('fee rates, listing: a first fee that is a later action\'s (the placement\'s own fee row is missing) is approximate, over the order\'s current price', () => {
+	const f = makeFixture();
+	f.buy(SELLER, { type: T1, qty: 100, price: 1, date: at('11-01T00:00:00') });
+	// Placed 11-03 at 300k (no fee row in the ledger), re-priced 11-04 to 280k: the only fee row is the second action's.
+	const first = f.orderRow({ type: T1, price: 300000, total: 10, remain: 10, issued: at('11-03T09:00:00') });
+	f.snapshot(SELLER, { syncedAt: at('11-03T10:00:00'), orders: [first] });
+	const second = { ...first, issued: at('11-04T09:00:00'), price: 280000 };
+	f.snapshot(SELLER, { syncedAt: at('11-04T10:00:00'), orders: [second] });
+	f.fee(SELLER, { date: at('11-04T09:00:00'), amount: 56000 });
+	const r = f.compute();
+	assert.equal(r.feeRates.listing.approx, true);
+	approx(r.feeRates.listing.rate, 56000 / (280000 * 10));
+	assert.equal(r.feeRates.listing.orderId, first.order_id);
+
+	// An order seen only in the open orders, never in a snapshot: its single entry is its placement (no re-price since).
+	const g = makeFixture();
+	g.buy(SELLER, { type: T1, qty: 100, price: 1, date: at('11-01T00:00:00') });
+	const open = g.orderRow({ type: T1, price: 400000, total: 5, remain: 5, issued: at('11-06T12:00:00') });
+	g.led(SELLER).orders = [open];
+	g.fee(SELLER, { date: at('11-06T12:00:01'), amount: 48000 });
+	const exact = g.compute().feeRates.listing;
+	assert.deepEqual(exact, { rate: 0.024, at: at('11-06T12:00:01'), characterId: SELLER, orderId: open.order_id });
+});
+
+test('fee rates: no destination station, no listing rate; the tax rate is still read', () => {
+	const f = makeFixture();
+	f.buy(SELLER, { type: T1, qty: 5, price: 1, date: at('11-01T00:00:00') });
+	f.sell(SELLER, { type: T1, qty: 1, price: 1000000, date: at('11-05T10:00:00'), rate: 0.0375 });
+	const o = f.orderRow({ type: T1, price: 400000, total: 5, remain: 5, issued: at('11-06T12:00:00') });
+	f.snapshot(SELLER, { syncedAt: at('11-06T13:00:00'), orders: [o] });
+	f.fee(SELLER, { date: at('11-06T12:00:00'), amount: 48000 });
+	const r = f.compute({ route: { startStationId: S } });
+	assert.equal(r.feeRates.listing, null);
+	assert.equal(r.feeRates.salesTax.rate, 0.0375);
+});
+
 test('a broker fee refunded to the ISK by a GM transfer is void; the GM transfer itself is never profit', () => {
 	const build = () => {
 		const f = makeFixture();

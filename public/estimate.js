@@ -12,13 +12,19 @@
 	const DAY_MS = 24 * 60 * 60 * 1000;
 	const HOUR_MS = 60 * 60 * 1000;
 
+	// The fee rates the estimate falls back on when the ledger has no paired sale or listing to read them from
+	// (lib/fee-rates.js): the sales tax on a sale and the broker fee on listing. SELL_TAX is their sum, the one
+	// figure the estimate reads; the export page overrides it with the run's own rates.
+	const SALES_TAX_DEFAULT = 0.08;
+	const BROKER_FEE_DEFAULT = 0.024;
+
 	const defaultConfig = Object.freeze({
 		DAYS_CONSIDERED: 30,
 		DAYS_TO_COMPLETE: 5,
 		HAULING_REWARD_FRACTION: 0.10,
 		COST_LIMIT: 10 * Math.pow(10, 9),
 		MIN_ROI: 1.5,
-		SELL_TAX: 0.08 + 0.024,
+		SELL_TAX: SALES_TAX_DEFAULT + BROKER_FEE_DEFAULT,
 		COMPETE_BAND: 0.10,
 		SUPPLY_BAND: 0.75,
 		BUY_SIDE_MARGIN: 0.10, // a day priced at or below best dest buy order * (1 + this) is a buy-order-fill day
@@ -585,6 +591,8 @@
 
 	return {
 		defaultConfig,
+		SALES_TAX_DEFAULT,
+		BROKER_FEE_DEFAULT,
 		computeItemReport,
 		applyFilters,
 		limitBreaches,

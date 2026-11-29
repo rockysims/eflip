@@ -88,13 +88,13 @@ const fillIvan = (fake) => fake.character(IVAN, {
 
 test('without SSO credentials the data routes answer 503, and the guards still apply', async (t) => {
 	const off = await startApp(t, { configured: false, characters: [] });
-	for (const [method, p] of [['GET', '/api/sync'], ['POST', '/api/sync'], ['GET', '/api/ledger'], ['GET', '/api/snapshots'], ['GET', '/api/market?typeIds=34'], ['GET', '/api/watch'], ['POST', '/api/watch'], ['GET', '/api/order-log'], ['POST', '/api/market-stats'], ['POST', '/api/sold-before']]) {
+	for (const [method, p] of [['GET', '/api/sync'], ['POST', '/api/sync'], ['GET', '/api/ledger'], ['GET', '/api/snapshots'], ['GET', '/api/market?typeIds=34'], ['GET', '/api/watch'], ['POST', '/api/watch'], ['GET', '/api/order-log'], ['POST', '/api/market-stats'], ['POST', '/api/sold-before'], ['GET', '/api/fee-rates?stationId=60008494']]) {
 		const res = await request(off.port, method, p, method === 'POST' ? { body: {} } : {});
 		assert.equal(res.status, 503, `${method} ${p}`);
 		assert.deepEqual(res.json, { error: 'not configured' });
 	}
 	const on = await startApp(t);
-	for (const [method, p] of [['GET', '/api/ledger'], ['GET', '/api/snapshots'], ['GET', '/api/sync'], ['POST', '/api/sync'], ['GET', '/api/market?typeIds=34'], ['GET', '/api/watch'], ['POST', '/api/watch'], ['GET', '/api/order-log'], ['POST', '/api/market-stats'], ['POST', '/api/sold-before'], ['GET', '/api/config']]) {
+	for (const [method, p] of [['GET', '/api/ledger'], ['GET', '/api/snapshots'], ['GET', '/api/sync'], ['POST', '/api/sync'], ['GET', '/api/market?typeIds=34'], ['GET', '/api/watch'], ['POST', '/api/watch'], ['GET', '/api/order-log'], ['POST', '/api/market-stats'], ['POST', '/api/sold-before'], ['GET', '/api/fee-rates?stationId=60008494'], ['GET', '/api/config']]) {
 		const foreignHost = await request(on.port, method, p, { headers: { Host: 'evil.example' }, body: method === 'POST' ? {} : undefined });
 		assert.equal(foreignHost.status, 403, `${method} ${p} with a foreign Host`);
 		const foreignOrigin = await request(on.port, method, p, { headers: { Origin: 'http://evil.example' }, body: method === 'POST' ? {} : undefined });
@@ -588,6 +588,69 @@ test('POST /api/sold-before rejects malformed bodies with 400', async (t) => {
 	// a body over the limit is 413
 	const huge = await ctx.post('/api/sold-before', soldBody({ pad: 'x'.repeat(256 * 1024 + 10) }));
 	assert.equal(huge.status, 413);
+});
+
+// ---- GET /api/fee-rates: the sales tax and listing fee at one station, from the newest paired ledger rows
+
+test('GET /api/fee-rates answers the rates of the character who last sold at the station, with their name, and the defaults for what the ledger lacks', async (t) => {
+	const ctx = await startApp(t, { characters: [IVAN, GRANT] });
+	writeSoldLedgers(ctx);
+	const res = await ctx.get(`/api/fee-rates?stationId=${soldFixture.AMARR}`);
+	assert.equal(res.status, 200, res.text);
+	assert.deepEqual(Object.keys(res.json), ['stationId', 'salesTax', 'listingFee']);
+	assert.deepEqual(res.json, {
+		stationId: soldFixture.AMARR,
+		salesTax: { rate: 0.075, source: 'ledger', characterId: GRANT, characterName: 'Grant Tester', at: '2026-11-19T10:00:00Z' },
+		listingFee: { rate: 0.024, source: 'default', characterId: null, characterName: null, at: null }
+	});
+	assert.ok(!res.text.includes('secret-refresh'), 'no token in the answer');
+	assert.equal(ctx.fake.calls.length, 0, 'nothing reaches ESI');
+	assert.deepEqual(ctx.log.lines, []);
+});
+
+test('GET /api/fee-rates answers the defaults for a ledger-less character and with no characters linked', async (t) => {
+	const defaults = (stationId) => ({
+		stationId,
+		salesTax: { rate: 0.08, source: 'default', characterId: null, characterName: null, at: null },
+		listingFee: { rate: 0.024, source: 'default', characterId: null, characterName: null, at: null }
+	});
+	const bare = await startApp(t, { characters: [IVAN] });
+	const res = await bare.get('/api/fee-rates?stationId=60008494');
+	assert.equal(res.status, 200, res.text);
+	assert.deepEqual(res.json, defaults(60008494));
+	const none = await startApp(t, { characters: [] });
+	assert.deepEqual((await none.get('/api/fee-rates?stationId=60003760')).json, defaults(60003760));
+});
+
+test('GET /api/fee-rates keeps the answer of a station for a minute, each station on its own', async (t) => {
+	const ctx = await startApp(t, { characters: [IVAN, GRANT] });
+	const ledger = writeSoldLedgers(ctx);
+	const url = `/api/fee-rates?stationId=${soldFixture.AMARR}`;
+	assert.equal((await ctx.get(url)).json.salesTax.rate, 0.075);
+	// Grant sells again, at 3.75 %: the sale and its tax row, as the sync would merge them
+	ledger.mergeInto(GRANT, 'transactions', [tx(9200, { is_buy: false, is_personal: true, location_id: soldFixture.AMARR, type_id: 34, quantity: 1, unit_price: 1000000, date: '2026-11-20T11:00:00Z' })]);
+	ledger.mergeInto(GRANT, 'journal', [
+		journalRow(9300, { ref_type: 'market_transaction', amount: 1000000, context_id: 9200, context_id_type: 'market_transaction_id', date: '2026-11-20T11:00:00Z' }),
+		journalRow(9301, { ref_type: 'transaction_tax', amount: -37500, date: '2026-11-20T11:00:00Z' })
+	]);
+	ctx.clock.advance(30 * 1000);
+	assert.equal((await ctx.get(url)).json.salesTax.rate, 0.075, 'within the minute: the kept answer');
+	assert.equal((await ctx.get(`/api/fee-rates?stationId=${soldFixture.OTHER}`)).json.stationId, soldFixture.OTHER, 'another station is its own answer');
+	ctx.clock.advance(31 * 1000);
+	const after = await ctx.get(url);
+	assert.equal(after.json.salesTax.rate, 0.0375, 'a minute on: worked out again, from the newest pair');
+	assert.equal(after.json.salesTax.at, '2026-11-20T11:00:00Z');
+});
+
+test('GET /api/fee-rates rejects a missing or malformed stationId with 400', async (t) => {
+	const ctx = await startApp(t, { characters: [IVAN, GRANT] });
+	writeSoldLedgers(ctx);
+	for (const query of ['', '?stationId=', '?stationId=0', '?stationId=-5', '?stationId=abc', '?stationId=60008494.5', '?stationId=6e7', '?stationId=1234567890123456', '?stationId=1&stationId=2', '?stationId[]=1', '?station=60008494']) {
+		const res = await ctx.get(`/api/fee-rates${query}`);
+		assert.equal(res.status, 400, query);
+		assert.deepEqual(res.json, { error: 'bad request' }, query);
+	}
+	assert.equal((await ctx.get('/api/fee-rates?stationId=60008494')).status, 200);
 });
 
 // ---- the regional book: POST /api/sync regionBook, /api/config regionBook

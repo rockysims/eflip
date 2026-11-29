@@ -471,12 +471,7 @@ const util = (() => {
 			AMARR_STATION_ID: 60008494,
 			DODIXIE_STATION_ID: 60011866,
 			RENS_STATION_ID: 60004588,
-			STACMON_STATION_ID: 60011893,
-	
-			SALES_TAX: 0.08,   // on the sale
-			BROKER_FEE: 0.024, // on listing
-			SELL_TAX: 0.08 + 0.024,
-			BUY_TAX: 0.024
+			STACMON_STATION_ID: 60011893
 		}
 	};
 })();

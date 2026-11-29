@@ -2,8 +2,10 @@
 // Every displayed number comes from ESI (station orders + region history) via estimate.js, blended where
 // the server's book log covers the window with what that log observed (POST /api/market-stats; the log is
 // ESI data the server stored). The "sold before" column is a fact about the user's own trades, from the server's
-// ledger (POST /api/sold-before; the ledger is ESI wallet data the server stored). Fuzzwork aggregates are used
-// ONLY for triage (deciding which types get a full report).
+// ledger (POST /api/sold-before; the ledger is ESI wallet data the server stored). The sales tax and listing fee
+// the estimate charges are the newest paired rows of that ledger too (GET /api/fee-rates, read once when Run is
+// pressed; the estimate's defaults without them). Fuzzwork aggregates are used ONLY for triage (deciding which
+// types get a full report).
 const {
 	roundNonZero,
 	constants: {
@@ -17,11 +19,7 @@ const {
 		AMARR_STATION_ID,
 		DODIXIE_STATION_ID,
 		RENS_STATION_ID,
-		STACMON_STATION_ID,
-
-		SELL_TAX,
-		SALES_TAX,
-		BROKER_FEE
+		STACMON_STATION_ID
 	}
 } = util;
 
@@ -192,6 +190,111 @@ const createSoldBeforeFetcher = ({ stationId, sourceStationId = null, days = SOL
 	log
 });
 
+//--- fee rates
+
+// The sales tax and listing fee a run charges, read once when Run is pressed (GET /api/fee-rates, from the server's
+// ledger: no ESI call). `fees` on this page is {salesTax, listingFee, sources, unavailable}: the two rates as numbers
+// (the estimate's SELL_TAX is their sum) and, for the header, where each came from ({character, at, approx}, null for
+// the default). `unavailable` is true when the server could not be asked at all.
+const FEE_RATES_TIMEOUT_MS = 5000;
+
+// 0.0375 -> "3.75", 0.08 -> "8": up to two decimals, no trailing zeros
+const ratePercent = (rate) => String(+(rate * 100).toFixed(2));
+
+// The answer of GET /api/fee-rates ({salesTax, listingFee}, each {rate, source, characterName, at}), or null when it
+// could not be had. A side the ledger gave (source 'ledger', a rate under 50 %, a date) is used; any other is the
+// estimate's default, so a half-answer or a garbled one never reaches the estimate.
+const feesFromAnswer = (answer) => {
+	const side = (given, fallback) => {
+		if (!given || given.source !== 'ledger' || typeof given.rate !== 'number' || !(given.rate >= 0 && given.rate < 0.5) || typeof given.at !== 'string') {
+			return { rate: fallback, from: null };
+		}
+		const character = given.characterName || (given.characterId ? `character ${given.characterId}` : 'ledger');
+		return { rate: given.rate, from: { character, at: given.at.slice(0, 10), approx: given.approx === true } };
+	};
+	const tax = side(answer && answer.salesTax, estimate.SALES_TAX_DEFAULT);
+	const listing = side(answer && answer.listingFee, estimate.BROKER_FEE_DEFAULT);
+	return { salesTax: tax.rate, listingFee: listing.rate, sources: { salesTax: tax.from, listingFee: listing.from }, unavailable: !answer };
+};
+// what a run charges without a ledger answer (before the first Run, and when the ledger has no pair)
+const DEFAULT_FEES = Object.freeze(feesFromAnswer({}));
+
+// "Grant, paid 2026-11-27": whose rows the rates are and when they were paid, or why they are the defaults.
+const feesSourceText = (fees) => {
+	const { salesTax: tax, listingFee: listing } = fees.sources;
+	if (!tax && !listing) return fees.unavailable ? 'defaults: fee rates unavailable' : 'defaults: no ledger';
+	if (tax && listing && tax.character === listing.character) {
+		return tax.at === listing.at ? `${tax.character}, paid ${tax.at}` : `${tax.character}, tax paid ${tax.at}, listing paid ${listing.at}`;
+	}
+	const part = (word, from) => (from ? `${word}: ${from.character}, paid ${from.at}` : `${word}: default`);
+	return `${part('tax', tax)}; ${part('listing', listing)}`;
+};
+// the report header's part: "fees 3.75 % tax + 2.4 % listing (Grant, paid 2026-11-27)"
+const feesText = (fees) => `fees ${ratePercent(fees.salesTax)} % tax + ${ratePercent(fees.listingFee)} % listing (${feesSourceText(fees)})`;
+// the header's tooltip: what the fees are and where each came from
+const feesTitle = (fees) => {
+	const { salesTax: tax, listingFee: listing } = fees.sources;
+	const line = (name, rate, from, what) => `${name} ${ratePercent(rate)} %: ${from
+		? `${from.character}, ${what} ${from.at}${from.approx ? " (approximate: the order's current price stands in for its price at listing)" : ''}`
+		: 'the default'}`;
+	return 'The sales tax and listing fee this run\'s estimate charges: the newest paired sale and listing of the character who last sold at the destination, read from your ledger when Run was pressed. '
+		+ `${line('Sales tax', fees.salesTax, tax, 'sale paid')}. ${line('Listing fee', fees.listingFee, listing, 'listing paid')}. `
+		+ (fees.unavailable
+			? `The server could not be asked, so both are the defaults (${ratePercent(estimate.SALES_TAX_DEFAULT)} % tax, ${ratePercent(estimate.BROKER_FEE_DEFAULT)} % listing).`
+			: `A rate the ledger has no pair for in the last 90 days is the default (${ratePercent(estimate.SALES_TAX_DEFAULT)} % tax, ${ratePercent(estimate.BROKER_FEE_DEFAULT)} % listing).`);
+};
+
+// Asks the server for the rates at a destination station. Resolves the answer, or null when it cannot be had (the
+// request failed or took longer than the timeout, or the route answered no: 503 before SSO is set up); never rejects.
+// One warning says why, none for a Stop (`signal`).
+const fetchFeeRates = async ({ stationId, signal = null, log = console, timeoutMs = FEE_RATES_TIMEOUT_MS }) => {
+	const controller = new AbortController();
+	let timedOut = false;
+	const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+	const stop = () => controller.abort();
+	if (signal) {
+		if (signal.aborted) stop();
+		else signal.addEventListener('abort', stop, { once: true });
+	}
+	try {
+		const response = await fetch(`/api/fee-rates?stationId=${encodeURIComponent(stationId)}`, { signal: controller.signal });
+		if (!response.ok) {
+			log.warn(`fee rates unavailable (${response.status}): this run charges the default rates`);
+			return null;
+		}
+		const answer = await response.json();
+		return answer !== null && typeof answer === 'object' ? answer : null;
+	} catch (e) {
+		if (timedOut || !isAbort(e)) log.warn(`fee rates unavailable (${timedOut ? 'timed out' : 'request failed'}): this run charges the default rates`);
+		return null;
+	} finally {
+		clearTimeout(timer);
+		if (signal) signal.removeEventListener('abort', stop);
+	}
+};
+
+//--- column filter seeds
+
+// The single-column limits the estimate used to hard-code are seeded into the column filters, in versions so that a
+// later change can move a default the owner never touched. `version` is what the profile has had (0: never seeded).
+//   1: daily profit min 1M/day, the min ROI, active days min 0.2.
+//   2 (2026-11-29, Rocky: "drop to 0.1 but keep it"): active days min 0.1, moved only where the stored min is still the
+//     seeded 0.2. A min the owner changed stays, and so does one they cleared (the entry is gone then): it is theirs.
+// Returns the filters with the steps from `version` on applied; `colFilters` is not changed.
+const COL_FILTER_SEED_VERSION = 2;
+const seedColFilters = (colFilters, version, { minRoi }) => {
+	const out = {};
+	for (const [key, f] of Object.entries(colFilters || {})) out[key] = f && typeof f === 'object' ? { ...f } : f;
+	if (version < 1) {
+		for (const [key, min] of [['dailyProfitMil', 1], ['roi', minRoi], ['activeDaysFraction', 0.2]]) {
+			const f = out[key] || (out[key] = { min: null, max: null });
+			if (f.min === null || f.min === undefined) f.min = min;
+		}
+	}
+	if (version < 2 && out.activeDaysFraction && out.activeDaysFraction.min === 0.2) out.activeDaysFraction.min = 0.1;
+	return out;
+};
+
 //--- pipeline
 
 // Loads both regions' order books once (a few hundred paginated requests instead of two per type:
@@ -226,19 +329,20 @@ const loadBooks = async ({ start, end, options = {}, onProgress = () => {} }) =>
 };
 
 // The estimate's config for one row (the page re-estimates a row with the same config for another quantity).
-const reportConfig = ({ typeId, isAlwaysShow, daysToComplete, minRoi }) => ({
+// `fees` is the run's sales tax and listing fee; the estimate reads their sum as SELL_TAX.
+const reportConfig = ({ typeId, isAlwaysShow, daysToComplete, minRoi, fees = DEFAULT_FEES }) => ({
 	DAYS_CONSIDERED,
 	DAYS_TO_COMPLETE: daysToComplete,
 	HAULING_REWARD_FRACTION,
 	COST_LIMIT,
 	MIN_ROI: minRoi,
-	SELL_TAX,
+	SELL_TAX: fees.salesTax + fees.listingFee,
 	isAlwaysShow,
 	ignoreOneActiveSeller: ignoreOneActiveSellerForTypeIds.includes(typeId)
 });
 
 // Fetches the ESI data for one type and computes its report.
-// Resolves {typeId, name, m3, report, isAlwaysShow, context, daysToComplete, minRoi, soldBefore, inputs}; report is null when there is nothing to buy.
+// Resolves {typeId, name, m3, report, isAlwaysShow, context, daysToComplete, minRoi, fees, soldBefore, inputs}; report is null when there is nothing to buy.
 // context is what the estimator was given (top of each order book, destination history), kept so
 // Copy orders can save it with the run. inputs (the orders, history and clock the report was computed from)
 // let the page re-estimate the row for another quantity without a request. The order arrays may be shared
@@ -247,6 +351,8 @@ const reportConfig = ({ typeId, isAlwaysShow, daysToComplete, minRoi }) => ({
 // With `books` (from loadBooks) the orders come from memory; otherwise one request per station.
 // daysToComplete: the horizon the recommended quantity covers (days of demand minus competing stock).
 // minRoi: the ROI floor the walk stops at (a source order that returns less is not bought).
+// fees: the run's sales tax and listing fee ({salesTax, listingFee, ...}, see feesFromAnswer); kept on the row so a
+// re-estimate for another quantity charges the same rates.
 // stats: a stats fetcher (createStatsFetcher) for the end station, or null for a row without observed figures.
 // With it the type's observed figures are fetched once the history is in (its pace sets how close two book-log
 // samples must be to count), passed to the estimate, and kept in inputs with the pace so a re-estimate for
@@ -254,7 +360,7 @@ const reportConfig = ({ typeId, isAlwaysShow, daysToComplete, minRoi }) => ({
 // soldBefore: a sold-before fetcher (createSoldBeforeFetcher) for the end station, or null. Asked beside the stats;
 // its answer ({units, ...}, or null when the linked characters sold none) is the row's `soldBefore`, and is kept in
 // inputs too. It is a fact about past sales, so the estimate does not read it.
-const buildRow = async ({ start, end, typeId, isAlwaysShow, books = null, options = {}, daysToComplete = DEFAULT_DAYS_TO_COMPLETE, minRoi = DEFAULT_MIN_ROI, stats = null, soldBefore = null }) => {
+const buildRow = async ({ start, end, typeId, isAlwaysShow, books = null, options = {}, daysToComplete = DEFAULT_DAYS_TO_COMPLETE, minRoi = DEFAULT_MIN_ROI, fees = DEFAULT_FEES, stats = null, soldBefore = null }) => {
 	// 'all' returns buy and sell orders in one request; the estimate uses dest buy orders to spot buy-fill days.
 	const srcOrders = books
 		? (books.src.get(typeId) || [])
@@ -278,10 +384,10 @@ const buildRow = async ({ start, end, typeId, isAlwaysShow, books = null, option
 		typeId,
 		now,
 		observed,
-		config: reportConfig({ typeId, isAlwaysShow, daysToComplete, minRoi })
+		config: reportConfig({ typeId, isAlwaysShow, daysToComplete, minRoi, fees })
 	});
 	const context = report ? exportPersist.marketContext({ srcOrders, destOrders, destDays, now, historyDays: CONTEXT_HISTORY_DAYS }) : null;
-	return { typeId, name, m3, report, isAlwaysShow, context, daysToComplete, minRoi, soldBefore: sold, inputs: { srcOrders, destOrders, destDays, now, observed, ordersPerDay, soldBefore: sold } };
+	return { typeId, name, m3, report, isAlwaysShow, context, daysToComplete, minRoi, fees, soldBefore: sold, inputs: { srcOrders, destOrders, destDays, now, observed, ordersPerDay, soldBefore: sold } };
 };
 
 // Resolves item names to type ids. Resolves {ids: Set, unresolved: [names]}.
@@ -296,12 +402,13 @@ const resolveTypeNames = async (names, options = {}) => {
 	return { ids, unresolved };
 };
 
-// Runs one report. Calls onRow({typeId, name, m3, report, isAlwaysShow, context, daysToComplete, minRoi, soldBefore, inputs}) for every report (filtered ones too).
+// Runs one report. Calls onRow({typeId, name, m3, report, isAlwaysShow, context, daysToComplete, minRoi, fees, soldBefore, inputs}) for every report (filtered ones too).
 // Calls onProgress at least every 500ms.
 // alwaysShowIds: already-resolved type ids to report regardless of triage/filters. isAlwaysShow(typeId) is
 // consulted when each report is built, so the caller may change the set while the run is going.
 // minRoi: the ROI floor of this run: triage skips items whose Fuzzwork margin is below it, and each walk stops there.
-const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new Set(), isAlwaysShow = (id) => alwaysShowIds.has(id), daysToComplete = DEFAULT_DAYS_TO_COMPLETE, minRoi = DEFAULT_MIN_ROI, signal, onRow = () => {}, onProgress = () => {}, onBooks = () => {} }) => {
+// fees: the run's sales tax and listing fee, read by the caller (fetchFeeRates, feesFromAnswer); every row's estimate charges them.
+const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new Set(), isAlwaysShow = (id) => alwaysShowIds.has(id), daysToComplete = DEFAULT_DAYS_TO_COMPLETE, minRoi = DEFAULT_MIN_ROI, fees = DEFAULT_FEES, signal, onRow = () => {}, onProgress = () => {}, onBooks = () => {} }) => {
 	const start = STATIONS[startStationKey];
 	const end = STATIONS[endStationKey];
 	if (!start || !end) throw new Error(`unknown station (${startStationKey} -> ${endStationKey})`);
@@ -380,7 +487,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 					if (aborted()) return;
 					const books = await booksPromise;
 					if (aborted()) return;
-					const row = await buildRow({ start, end, typeId, isAlwaysShow: isAlwaysShow(typeId), books, daysToComplete, minRoi, stats, soldBefore });
+					const row = await buildRow({ start, end, typeId, isAlwaysShow: isAlwaysShow(typeId), books, daysToComplete, minRoi, fees, stats, soldBefore });
 					if (aborted()) return; // (a stopped run's stats answer null: no row without its observed figures)
 					progress.reportsDone++;
 					if (!row.report) {
@@ -557,6 +664,9 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 	};
 	let minRoi = parseMinRoi(lsGet('minRoi', DEFAULT_MIN_ROI)) ?? DEFAULT_MIN_ROI;
 	let runMinRoi = minRoi;
+	// the sales tax and listing fee every row in the table charges: the run's (read once by Run), the estimate's
+	// defaults before the first Run and after a route change
+	let runFees = DEFAULT_FEES;
 	let sort = lsGet('sort', { key: 'dailyProfitMil', dir: 'desc' });
 	let showFiltered = !!lsGet('showFiltered', false);
 	let pendingRender = false;
@@ -605,7 +715,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 			...row.inputs,
 			typeId: row.typeId,
 			targetVolume: target,
-			config: reportConfig({ typeId: row.typeId, isAlwaysShow: row.isAlwaysShow, daysToComplete: row.daysToComplete, minRoi: row.minRoi })
+			config: reportConfig({ typeId: row.typeId, isAlwaysShow: row.isAlwaysShow, daysToComplete: row.daysToComplete, minRoi: row.minRoi, fees: row.fees })
 		});
 		if (!report) return row.base;
 		report.filteredReason = row.base.filteredReason;
@@ -613,7 +723,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 	};
 	// Order totals, in millions. Revenue is net of sales tax and the broker (listing) fee; cost is
 	// buy price plus hauling. revenue − cost = quantity × profit/item, the same as the per-item figures.
-	const sellPriceOf = (row) => row.report.sellPriceMil ?? (row.report.revenuePerItemMil / (1 - SELL_TAX));
+	const sellPriceOf = (row) => row.report.sellPriceMil ?? (row.report.revenuePerItemMil / (1 - row.fees.salesTax - row.fees.listingFee));
 	const orderCost = (row) => row.report.costPerItemMil * orderQty(row);
 	const orderRevenue = (row) => row.report.revenuePerItemMil * orderQty(row);
 	const orderProfit = (row) => orderRevenue(row) - orderCost(row);
@@ -624,6 +734,8 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 	// Tooltip text. `help` is the column definition (on the header); `tip(row)` is the per-cell working.
 	const cfg = estimate.defaultConfig;
 	const pct = (f) => (Math.round(f * 1000) / 10) + '%';
+	// a fee rate: up to two decimals ("3.75%"), which pct's one would round
+	const feePct = (rate) => `${ratePercent(rate)}%`;
 	const mil = (v) => v === null || v === undefined ? '?' : `${v}M`;
 	const SUPPLY_BAND_TXT = `within ${pct(cfg.SUPPLY_BAND)} above the sell price`;
 	// What bound the recommended quantity (the factor-1 report `base`): the demand cap and the limit that cut it.
@@ -700,8 +812,8 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 			tip: (r) => `${mil(r.report.profitPerItemMil)} profit/item × ${nf.format(orderQty(r))} = ${mil(Math.round(r.report.profitPerItemMil * r.report.volume * 100) / 100)}, over max(${r.report.daysToClear ?? '?'} days to clear, 1)`,
 			mark: demandMark },
 		{ key: 'roi', label: 'ROI', val: (r) => num(r.report.roi), fmt: fmtRoi,
-			help: () => `revenue/item ÷ cost/item for the quantity. The recommendation stops at the min ROI (${runMinRoi}x), so only a factor above 1 or a 1-unit 'nothing to buy' row goes below it. Red when outside the column's min/max (its min starts at the min ROI and follows that input until you set your own)`,
-			tip: (r) => `${mil(r.report.revenuePerItemMil)} ÷ ${mil(r.report.costPerItemMil)}` },
+			help: () => `revenue/item ÷ cost/item for the quantity, revenue being after this run's ${feePct(runFees.salesTax)} sales tax and ${feePct(runFees.listingFee)} listing fee (the header says where they come from). The recommendation stops at the min ROI (${runMinRoi}x), so only a factor above 1 or a 1-unit 'nothing to buy' row goes below it. Red when outside the column's min/max (its min starts at the min ROI and follows that input until you set your own)`,
+			tip: (r) => `${mil(r.report.revenuePerItemMil)} ÷ ${mil(r.report.costPerItemMil)}; revenue is after ${feePct(r.fees.salesTax)} sales tax and ${feePct(r.fees.listingFee)} listing fee` },
 		{ key: 'factor', label: 'factor', val: (r) => r.factor, help: 'multiplier on the recommended quantity. The row is re-estimated for ceil(recommended × factor), bought for real up the source book. Clear a row\'s factor to follow the global factor again' },
 		{ key: 'qty', label: 'quantity', val: orderQty, fmt: fmtNum,
 			help: () => `recommended × factor, bought for real up the source book, so cost/item, ROI, the order totals, days to clear and daily profit are for this quantity. Recommended = ${runDaysToComplete} days of demand minus competing stock (within ${pct(cfg.COMPETE_BAND)} above the sell price in full, dearer stock by its seller's rival weight), bought while each order still clears ${runMinRoi}x ROI; a factor above 1 buys past that floor. The cell tooltip names the limit that bound. When nothing is worth buying the row shows 1 unit so its figures are real, filtered as 'nothing to buy'`,
@@ -745,20 +857,20 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 		{ key: 'km3', label: 'km3', val: km3Of, fmt: fmtNum, help: 'packaged volume of the order quantity, in thousands of m3',
 			tip: (r) => `${nf.format(r.m3 || 0)} m3 packaged per unit × ${nf.format(orderQty(r))}` },
 		{ key: 'activeDaysFraction', label: 'active days', val: (r) => num(r.report.activeDaysFraction), fmt: fmtRoi,
-			help: `fraction of the last ${DAYS_CONSIDERED} days with sell-side trades at the destination that would have been profitable. Red when outside the column's min/max (the default min is the old filter limit, 0.2)`,
+			help: `fraction of the last ${DAYS_CONSIDERED} days with sell-side trades at the destination that would have been profitable. Red when outside the column's min/max (the default min is 0.1)`,
 			tip: (r) => `${r.report.activeDays} of ${DAYS_CONSIDERED} days` },
 		{ key: 'costPerItemMil', label: 'cost/item', val: (r) => num(r.report.costPerItemMil), fmt: fmtMil,
 			help: `average source price over the orders bought, plus ${pct(HAULING_REWARD_FRACTION)} hauling reward`,
 			tip: (r) => `cheapest source order ${mil(r.report.srcBestSellPriceMil)} + ${pct(HAULING_REWARD_FRACTION)} haul (averaged up the book)` },
 		{ key: 'revenuePerItemMil', label: 'revenue/item', val: (r) => num(r.report.revenuePerItemMil), fmt: fmtMil,
-			help: `sell price − ${pct(SELL_TAX)} broker fee and sales tax. Sell price = the lower of (cheapest destination listing − 0.01) and the recent sell-side trade average`,
-			tip: (r) => `sell price ${mil(r.report.sellPriceMil)} − ${pct(SELL_TAX)} tax (cheapest listing ${mil(r.report.destBestSellPriceMil)})` },
+			help: () => `sell price − ${feePct(runFees.salesTax)} sales tax − ${feePct(runFees.listingFee)} listing fee (this run's rates; the header says where they come from). Sell price = the lower of (cheapest destination listing − 0.01) and the recent sell-side trade average`,
+			tip: (r) => `sell price ${mil(r.report.sellPriceMil)} − ${feePct(r.fees.salesTax)} sales tax − ${feePct(r.fees.listingFee)} listing fee (cheapest listing ${mil(r.report.destBestSellPriceMil)})` },
 		{ key: 'orderCost', label: 'order cost', val: orderCost, fmt: fmtTotal,
 			help: `quantity × cost/item (buy price + ${pct(HAULING_REWARD_FRACTION)} hauling), in millions`,
 			tip: (r) => `${nf.format(orderQty(r))} × ${mil(r.report.costPerItemMil)}` },
 		{ key: 'orderRevenue', label: 'order revenue', val: orderRevenue, fmt: fmtTotal,
-			help: `quantity × (sell price − ${pct(SALES_TAX)} sales tax − ${pct(BROKER_FEE)} listing fee), in millions`,
-			tip: (r) => `${nf.format(orderQty(r))} × (${mil(sellPriceOf(r))} − ${pct(SALES_TAX)} − ${pct(BROKER_FEE)})` },
+			help: () => `quantity × (sell price − ${feePct(runFees.salesTax)} sales tax − ${feePct(runFees.listingFee)} listing fee), in millions; this run's rates`,
+			tip: (r) => `${nf.format(orderQty(r))} × (${mil(sellPriceOf(r))} − ${feePct(r.fees.salesTax)} − ${feePct(r.fees.listingFee)})` },
 		{ key: 'orderProfit', label: 'order profit', val: orderProfit, fmt: fmtTotal,
 			help: 'order revenue − order cost, in millions',
 			tip: (r) => `${fmtTotal(orderRevenue(r))} − ${fmtTotal(orderCost(r))}` },
@@ -794,15 +906,16 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 	// the cells are marked red by the displayed figures (colFilterBreaches).
 	const FILTERABLE = (col) => !['select', 'name', 'factor'].includes(col.key);
 	let colFilters = lsGet('colFilters', {});
-	// The single-column limits the estimate used to hard-code are seeded once as these columns' mins: daily
-	// profit 1M/day, the min ROI, active days 0.2. The flag keeps a bound the user clears from coming back.
-	if (!lsGet('colFiltersSeeded', false)) {
-		for (const [key, min] of [['dailyProfitMil', 1], ['roi', minRoi], ['activeDaysFraction', 0.2]]) {
-			const f = colFilters[key] || (colFilters[key] = { min: null, max: null });
-			if (f.min === null || f.min === undefined) f.min = min;
-		}
+	// The single-column limits the estimate used to hard-code are seeded as these columns' mins: daily profit
+	// 1M/day, the min ROI, active days 0.1 (seedColFilters has the versions). The stored version keeps a bound the
+	// user clears from coming back; 'colFiltersSeeded' is what the first version wrote, read as version 1.
+	const storedSeedVersion = lsGet('colFiltersSeedVersion', null);
+	const seedVersion = Number.isInteger(storedSeedVersion) ? storedSeedVersion : (lsGet('colFiltersSeeded', false) ? 1 : 0);
+	if (seedVersion < COL_FILTER_SEED_VERSION) {
+		colFilters = seedColFilters(colFilters, seedVersion, { minRoi });
 		lsSet('colFilters', colFilters);
 		lsSet('colFiltersSeeded', true);
+		lsSet('colFiltersSeedVersion', COL_FILTER_SEED_VERSION);
 	}
 	// the row as its recommendation shows it (factor 1): what the column filters test
 	const baseView = (row) => row.report === row.base ? row : { ...row, report: row.base };
@@ -963,7 +1076,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 		nameCell.title = row.report.filteredReason || (colHidden ? firstColFilterText(base) : '');
 		// the displayed figures that break a limit turn red, the tooltip says which: the estimate's (too many
 		// rivals, days to clear beyond the horizon) and the columns' own min/max
-		const breaches = new Set(estimate.limitBreaches(row.report, reportConfig({ typeId: row.typeId, isAlwaysShow: row.isAlwaysShow, daysToComplete: row.daysToComplete, minRoi: row.minRoi })));
+		const breaches = new Set(estimate.limitBreaches(row.report, reportConfig({ typeId: row.typeId, isAlwaysShow: row.isAlwaysShow, daysToComplete: row.daysToComplete, minRoi: row.minRoi, fees: row.fees })));
 		const colBreaches = colFilterBreaches(row);
 		for (const cell of tr.querySelectorAll('td[data-col]')) {
 			const col = COLUMNS.find(c => c.key === cell.dataset.col);
@@ -1307,23 +1420,34 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 	const run = async () => {
 		if (currentRun) return;
 		if (startSel.value === endSel.value) return;
+		// the run is claimed before the fee rates are asked for (a second click must not start a second run)
+		const controller = new AbortController();
+		currentRun = { controller };
+		setRunning(true);
+		// The sales tax and listing fee are a Run-time input like days to clear and min ROI: read once, here, from
+		// the destination's ledger (the defaults when it cannot be had; the header says so).
+		const fees = feesFromAnswer(await fetchFeeRates({ stationId: STATIONS[endSel.value].stationId, signal: controller.signal }));
+		if (controller.signal.aborted) { // Stop pressed while waiting: nothing of the run has started
+			currentRun = null;
+			setRunning(false);
+			return;
+		}
 		loadRouteState();
 		clearRows();
 		rowBuffer = [];
 		currentBooks = null; // (before the await below, so a search lookup in the meantime fetches fresh orders)
 		runDaysToComplete = daysToClear; // fixed for this run
 		runMinRoi = minRoi;
+		runFees = fees;
 		horizonFromRun = true;
 		reportGeneratedAt = typeof moment === 'function' ? moment().format('MMM. Do, h:mm a') : new Date().toLocaleString();
 		reportGeneratedAtIso = new Date().toISOString();
 		const horizon = `${runDaysToComplete} day${runDaysToComplete === 1 ? '' : 's'} to clear`;
-		headerElem.innerHTML = `${esc(startSel.value)} &rarr; ${esc(endSel.value)} <span class="dim">&middot;</span> ${horizon} <span class="dim">&middot;</span> min ROI ${runMinRoi}x <span class="dim">&middot; ${reportGeneratedAt}</span>`;
+		headerElem.innerHTML = `${esc(startSel.value)} &rarr; ${esc(endSel.value)} <span class="dim">&middot;</span> ${horizon} <span class="dim">&middot;</span> min ROI ${runMinRoi}x <span class="dim">&middot;</span> ${esc(feesText(runFees))} <span class="dim">&middot; ${reportGeneratedAt}</span>`;
+		headerElem.title = feesTitle(runFees);
 		render();
 		scheduleSearchLookup(); // a standing search keeps finding its item in the new table
 
-		const controller = new AbortController();
-		currentRun = { controller };
-		setRunning(true);
 		try {
 			await syncAlwaysShow({ refreshRows: false });
 			await runReport({
@@ -1333,6 +1457,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 				isAlwaysShow: (id) => alwaysShowIds.has(id),
 				daysToComplete: runDaysToComplete,
 				minRoi: runMinRoi,
+				fees: runFees,
 				signal: controller.signal,
 				onRow: addRow,
 				onProgress: showProgress,
@@ -1371,11 +1496,13 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 		currentBooks = null; // books belong to a route
 		clearRows();
 		headerElem.textContent = '';
+		headerElem.removeAttribute('title');
 		reportGeneratedAtIso = null;
 		// the table no longer holds a run's rows: the horizon follows the input again until the next Run
 		horizonFromRun = false;
 		runDaysToComplete = daysToClear;
 		runMinRoi = minRoi;
+		runFees = DEFAULT_FEES;
 		render();
 		scheduleSearchLookup();
 	};
@@ -1463,7 +1590,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 			reportGeneratedAt: reportGeneratedAtIso,
 			route: { start: startSel.value, end: endSel.value, startStationId: start.stationId, endStationId: end.stationId, startRegionId: start.regionId, endRegionId: end.regionId },
 			horizonDays: runDaysToComplete,
-			config: { SELL_TAX, SALES_TAX, BROKER_FEE, HAULING_REWARD_FRACTION, MIN_ROI: runMinRoi },
+			config: { SELL_TAX: runFees.salesTax + runFees.listingFee, SALES_TAX: runFees.salesTax, BROKER_FEE: runFees.listingFee, HAULING_REWARD_FRACTION, MIN_ROI: runMinRoi },
 			rows: copiedRows().map(r => ({
 				typeId: r.typeId, name: r.name, m3: r.m3, qty: orderQty(r), factor: r.factor, base: r.base, report: r.report, context: r.context, soldBefore: r.soldBefore,
 				orderCostMil: orderCost(r), orderRevenueMil: orderRevenue(r), km3: km3Of(r)
@@ -1559,7 +1686,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 			const soldBefore = liveSoldBefore(start, end);
 			await Promise.all([...added, ...removed].map(async (typeId) => {
 				try {
-					const row = await buildRow({ start, end, typeId, isAlwaysShow: alwaysShowIds.has(typeId), books: currentBooks, options: liveOptions, daysToComplete: runDaysToComplete, minRoi: runMinRoi, stats, soldBefore });
+					const row = await buildRow({ start, end, typeId, isAlwaysShow: alwaysShowIds.has(typeId), books: currentBooks, options: liveOptions, daysToComplete: runDaysToComplete, minRoi: runMinRoi, fees: runFees, stats, soldBefore });
 					if (row.report) addRow(row);
 				} catch (e) {
 					if (!isAbort(e)) console.error(`always-show refresh failed (typeId: ${typeId})`, e);
@@ -1614,6 +1741,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 				options: liveOptions,
 				daysToComplete: runDaysToComplete,
 				minRoi: runMinRoi,
+				fees: runFees,
 				stats: liveStats(STATIONS[endKey]), // (a lookup is one type: its own short-lived fetchers)
 				soldBefore: liveSoldBefore(STATIONS[startKey], STATIONS[endKey])
 			});

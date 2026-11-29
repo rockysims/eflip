@@ -110,3 +110,34 @@ backtest (M5) stand.
 earn at the listing price, with its own quantity and days to clear. Folded into plan decision 6 and
 [04-listing-upside.md](04-listing-upside.md). Fast-forward of `feature/export-rework` after each
 green gate approved for this run ("1. approved").
+
+## M1 review (Fable, 2026-11-29)
+
+- Gate re-run independently: 578 pass (555 before M1), `node --check` clean. The util.js fee
+  constants (`SALES_TAX`, `BROKER_FEE`, `SELL_TAX`, `BUY_TAX`) were dead after the page stopped
+  reading them and are removed.
+- Browser, two servers from this worktree: unconfigured (port 5003) and ledger-backed (5005,
+  `EFLIP_DATA_DIR` at the inventory-ui-updates data). Fresh profile seeds active days min 0.1 at
+  seed version 2; a stored 0.2 at the old flag becomes 0.1; a stored 0.3 stays. Header without a
+  ledger: `fees 8 % tax + 2.4 % listing (defaults: fee rates unavailable)` (the agent's refinement:
+  "no ledger" is a 200 with no pair, "unavailable" a failed request or a 503; kept). Header with
+  Grant's ledger: `fees 3.75 % tax + 0.6 % listing (Grant Isk, tax paid 2026-11-27, listing paid
+  2026-11-25)`; `/api/fee-rates?stationId=60008494` answers both sides from the ledger, no `approx`.
+- **The 0.6 % listing fee is real, not a mis-pairing.** Checked against the 22 snapshots: every
+  sell order's first-seen `issued` with full volume has a fee row of 0.53–0.60 % of price ×
+  volume_total (five placements, Nov 17–25); the picked order 7476665715 was placed at
+  2026-11-25T19:31:50Z (index 0 of 10 issues) at 0.60 %. The assumed 2.4 % was four times too
+  high. (ESI's `issued` moves on every relist, so orders-history alone cannot tell a placement from
+  a relist; the snapshots' path can.)
+- **Relists cost about as much as the listing, each time.** A relist fee row is ~0.60 % of price ×
+  volume_remain (0.40 % of the original total at 2 of 3 units left), whatever the price change,
+  and the picked order was re-issued nine times in three days. So an order's relist fees run to
+  several times its listing fee: Grant's 274 broker rows on 122 sales, 1.16 B. Plan decision 3
+  (relists stay out of the estimate until M5 measures them) is now a known understatement of cost,
+  the one place M1 leaves the estimate optimistic; M5 reports the realized relist share per unit,
+  and M2's `rivals` is the natural count of expected re-prices if it is to be modelled.
+- Agent deviations accepted: header keeps `min ROI 1.5x`; a cleared active days bound is not
+  re-seeded (it is the owner's); `approx` only when the fee row is not the placement's; both rates
+  from one character where one sold at the station; the 90-day window on the rows' dates; Run
+  claims itself before the fee fetch so a second click cannot start a second run; fee percentages
+  show two decimals.

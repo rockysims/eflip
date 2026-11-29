@@ -99,10 +99,12 @@ orders, destination region history. Changes:
     `nothing to buy`, `not profitable` (for a volume of 0 only: an empty
     source book, no sell price, a target of 0), `too much competition`. (A
     `seller updated too recently` reason existed until 2026-11-25.) The
-    single-column limits (daily profit 1M/day, ROI, active days 0.2) are not
-    estimate filters: they are the page's min/max column filters, seeded once
+    single-column limits (daily profit 1M/day, ROI, active days 0.1) are not
+    estimate filters: they are the page's min/max column filters, seeded
     with those values (Phase 3, item 12). The estimate keeps only what no one
-    column can say.
+    column can say. (2026-11-29: the active days default was 0.2 until Rocky
+    said "drop to 0.1 but keep it"; ruling
+    `2026-11-29--layout--active-days-default-min-is-0-1`.)
 12. **Floor of 1**: a recommendation of 0 units (a demand cap of 0, or the
     ROI floor on the cheapest order) shows 1 unit from the cheapest source
     order, so the row still has a real cost, ROI, days to clear and daily
@@ -283,10 +285,13 @@ Fixtures are small hand-written order/history arrays.
     validates them like the prediction fields; a page from before they
     existed leaves them out and the run saves null.)
 12. **Column filters carry the single-column limits.** The min/max filter
-    under each numeric column is seeded once (flag `colFiltersSeeded`, so a
-    bound the user clears stays cleared) with daily profit min 1, ROI min =
-    the min ROI input's value, active days min 0.2 (only where the column has
-    no min yet). A filter hides a row by its recommendation's figures (the
+    under each numeric column is seeded in versions (`colFiltersSeedVersion`,
+    which reads the older flag `colFiltersSeeded` as version 1, so a bound the
+    user clears stays cleared) with daily profit min 1, ROI min = the min ROI
+    input's value, active days min 0.1 (only where the column has no min yet).
+    Version 2 (2026-11-29) moved the active days min from 0.2 to 0.1 where the
+    stored min was still exactly 0.2; a min the owner changed, or cleared, is
+    left as it was. A filter hides a row by its recommendation's figures (the
     factor-1 report), so a factor never makes a row vanish; the red cells
     (item 10) use the displayed figures. "show filtered" reveals the rows
     either the estimate or the column filters hide, dimmed, with their red
@@ -401,6 +406,45 @@ Fixtures are small hand-written order/history arrays.
     or 503, null on abort). `buildRow` asks it beside the stats and keeps the
     answer as `row.soldBefore` and in `inputs`. Each saved run row gains
     `soldBeforeUnits` (a number, or null), after the observed fields.
+17. **Fee rates from the ledger** (2026-11-29;
+    `planning/2026-11-29-export-filtering-strategy`, M1). The estimate reads
+    one config figure, `SELL_TAX`, the sales tax plus the listing fee; its
+    default is `SALES_TAX_DEFAULT` (8 %) + `BROKER_FEE_DEFAULT` (2.4 %), named
+    constants in `estimate.js`, and the page overrides it per run with the
+    rates the ledger shows (Rocky: "its the most recent rate that should be
+    used (not the average)"; ruling
+    `2026-11-29--status--fee-rates-come-from-the-ledger-newest-first`).
+    Where they come from: `results-calc.js` `compute` exposes `feeRates`,
+    `{salesTax: {rate, at, characterId} | null, listing: {rate, at,
+    characterId, orderId, approx?} | null}`. The sales tax is the newest sale
+    paired with its `transaction_tax` row (rule 4): tax / (price x quantity).
+    The listing fee is the newest sell order at the destination whose first
+    matched `brokers_fee` row is its listing (rule 5): the fee / (the order's
+    price at listing x `volume_total`); the price at listing is its first
+    price-path entry when that fee was charged for that very placement, else
+    the order's current price with `approx: true`. No accounting rule changed.
+    `lib/fee-rates.js` `feeRatesAt` runs `compute` for the last 90 days with
+    the station as destination and reads it for the character with the newest
+    sale at the station (to someone outside the pool, not a corporation's),
+    else for the pool as a whole; a side the ledger cannot give, or one older
+    than the window, is the default. `GET /api/fee-rates?stationId=` (behind
+    `requireConfigured`, so 503 before SSO is set up; the answer for a station
+    is kept for a minute) answers `{stationId, salesTax, listingFee}`, each
+    `{rate, source: 'ledger' | 'default', characterId, characterName, at}`
+    (`approx: true` too for a listing fee priced at the current price).
+    The page asks once when Run is pressed, beside days to clear and min ROI;
+    a failed request, a timeout (5 s) or any answer but 200 uses the defaults,
+    logs one console warning and says so in the header. Every row keeps the
+    run's `fees`, so a factor re-estimate, a live always-show refresh and a
+    search lookup charge the same rates; `reportConfig` passes `SELL_TAX =
+    salesTax + listingFee`. The report header reads `fees 3.75 % tax + 2.4 %
+    listing (Grant, paid 2026-11-27)`, or `fees 8 % tax + 2.4 % listing
+    (defaults: no ledger)` (`defaults: fee rates unavailable` when the server
+    could not be asked); its tooltip says which rows the rates are. The
+    revenue/item, ROI and order revenue helps and tooltips name the run's
+    rates, and the saved run's `config.SELL_TAX`, `SALES_TAX` and `BROKER_FEE`
+    are the run's rates (no schema change). Relist fees stay out of the
+    estimate (planning decision 3).
 
 ## Gates
 
