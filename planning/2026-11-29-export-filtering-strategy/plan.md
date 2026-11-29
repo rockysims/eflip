@@ -70,10 +70,13 @@ answers of 2026-11-29 and the rough edges.
    competition is the undercutting that follows, and Rocky undercuts back ("yes I undercut").
    With `r` expected undercutters over the horizon the sellers alternate at the front, so our share
    of the station's sell-side demand is `s = 1 / (1 + r)`:
-   - `rivals` (one figure, the column and the share): `fE × undercutsPerDay × H + (1 − fE) ×
-     Σ rivalWeight` over the destination sell orders, `H` the Run horizon (days to clear). Today's
-     observed part uses `max(days to clear, 1)` after the walk; the horizon makes it known before.
-     `rivalWeight` (recency × proximity) is unchanged.
+   - `rivals` (the column and the share) counts competing sellers: `fE × undercutsPerDay ÷
+     REPRICES_PER_RIVAL_PER_DAY + (1 − fE) × Σ rivalWeight` over the destination sell orders
+     (`rivalWeight`, recency × proximity, unchanged). An active rival re-prices about once a day
+     (`REPRICES_PER_RIVAL_PER_DAY = 1`), so the observed daily undercut rate stands in for the number
+     of active rivals. Rivals is known before the walk now (today's observed part used days to
+     clear, after it). Amended 2026-11-29 at the P2.1 review: the first cut counted undercut events
+     over the horizon, which made one busy seller ten rivals.
    - demand cap `= dailyDemand × s × H`, walked up the source book as today (ROI floor, spend cap,
      1-unit floor, stop reasons unchanged); `horizonVolume = floor(cap)`.
    - days to clear `= volume ÷ (dailyDemand × s)`; daily profit follows. Days of supply (in-band
@@ -98,10 +101,12 @@ answers of 2026-11-29 and the rough edges.
    "Yes, charge relists"): a relist costs about the same as the listing, the listing fee rate on the
    value still unsold, whatever the price change, and Grant's orders relist many times (one order:
    nine times in three days; 274 broker rows on 122 sales). Each expected rival is answered by one
-   re-price, so the estimate charges `rivals × listing fee rate × sell price × 0.5` per unit (half:
-   the stock left, on average, when a re-price comes) as `relistCostPerItem`, taken off revenue per
-   item beside the tax and the listing fee; it lands with M2, since rivals is its figure. M5 reports
-   the realized relist share per unit so the 0.5 and the one-re-price-per-rival rule are checked.
+   re-price a day over the horizon (`expectedRelists = rivals × REPRICES_PER_RIVAL_PER_DAY × H`), so
+   the estimate charges `expectedRelists × listing fee rate × sell price × 0.5` per unit (half: the
+   stock left, on average, when a re-price comes) as `relistCostPerItem`, taken off revenue per item
+   beside the tax and the listing fee and never past it (revenue stays at or above 0); it lands with
+   M2, since rivals is its figure. M5 reports the realized relist share per unit so the 0.5, the one
+   re-price a day and the rival count are checked.
 4. **Active days: default minimum 0.1, filter kept** (Rocky: "drop to 0.1 but keep it"). A
    one-time re-seed moves the stored minimum only where it is still the old seed, 0.2.
 5. **Triage: Fuzzwork first, the station books second, no destination sellers is not a reject.**

@@ -158,3 +158,15 @@ an entry, at most 6000 (the page drops filtered rows first, table order kept; ru
 `list()` and `GET /api/runs` leave predictions out unless asked (`?predictions=1`), the storage trim
 keeps them. The agent's size estimate of 150 bytes in the spec was wrong (about 600 with the flat
 duplicate, 450 without); corrected in 05-backtest.md. 604 tests (603 from the agent plus the cap test).
+
+## P2.1 review (Fable, 2026-11-29): rivals are sellers, relists are events
+
+The first cut followed the spec literally and set `rivalsObserved = undercutsPerDay × H`: in the
+"fully covered" fixture two undercuts a day over five days became ten rivals and a 1/11 share, so the
+observed demand doubling lost to the share. The spec conflated two quantities. Corrected (plan
+decisions 1 and 3, 02-competition-share.md): `rivals` counts competing sellers (model Σ rivalWeight;
+observed undercutsPerDay ÷ REPRICES_PER_RIVAL_PER_DAY, one re-price a day per active rival) and sets
+the share; `expectedRelists = rivals × REPRICES_PER_RIVAL_PER_DAY × H` counts our re-prices and sets
+the relist charge, capped so revenue never goes below 0. Two of the agent's open points fixed the
+same way: a negative observed undercut rate counts as 0; revenue per item is clamped at 0 (the owner
+stops re-pricing before paying more than the item nets). `COMPETE_BAND` leaves the config.
