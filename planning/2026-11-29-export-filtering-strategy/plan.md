@@ -2,9 +2,11 @@
 kind: plan
 size: lg
 depth: roadmap
-status: draft
+status: done
 repo: eflip
 created: 2026-11-29
+completed: 2026-11-29
+commit: e0d5878
 adr: none
 ---
 
