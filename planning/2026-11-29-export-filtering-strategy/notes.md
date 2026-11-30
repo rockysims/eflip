@@ -241,3 +241,19 @@ Noise Generation Battery: listing 13.49M, cap 13.09M, ROI 2.5 → 2.58 at listin
 → 9.9), an unbound row reads "listing 29.99M is the sell price", a no-listing row reads "no
 destination listing, so no listing price". So the cap trims the visible list's revenue by a few
 per cent, not by the large margins the hunch feared; M5 says whether even that is warranted.
+
+## P5.2 review (Fable, 2026-11-29)
+
+Built by an opus agent in four new files, reviewed and merged: `public/backtest-calc.js` (pure:
+the horizon window, a rule's price from the saved figures, price held, the window's sell-side
+volume mirroring calcDemand's split, quantity, demand, relist and filter scores, the summary and
+its text tables) and `scripts/backtest.js` (reads runs, stored raw history and the ledgers; fetches
+missing history through the ESI client, raw first, four at a time, stopping on a pause or five
+failures; writes only that raw history, the client's bookkeeping and `--out`). Sensible judgement
+calls accepted: capMax sells at min(listing, max cap) since the page never prices above the
+listing; a window counts as over, and a stored answer as covering it, from noon UTC after its last
+day (ESI publishes a day's row at downtime); filters score only runs with saved predictions; a
+no-trades window counts as "not cleared". Not built: re-estimating quantity under the old rule from
+the saved context (runs after M2 carry the share model's figures, runs before it the old ones, so
+the quantity table compares by run date). On this Mac: `no runs since 2026-10-01 in …/data`, exit
+2, nothing written. 659 tests (639 before).
