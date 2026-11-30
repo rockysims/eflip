@@ -315,12 +315,22 @@
 				? fV * dailyDemandObserved + (1 - fV) * dailyDemandModel
 				: dailyDemandModel;
 
-			//calc sellPrice (undercut the best dest order, but never above the recent average)
-			const destRecentAverageSellPrice = destSellPrices.length > 0
-				? avg(destSellPrices.slice(-1 * c.DAYS_TO_COMPLETE))
+			//calc sellPrice (undercut the best dest order, but never above the recent average). The listing price is
+			//the undercut alone; the recent-trade cap is the mean of the last DAYS_TO_COMPLETE profitable days'
+			//capped highs. The report shows both beside the sell price, and the max of those same days' highs (the
+			//backtest's candidate cap), so a book that stepped up above recent trades can be read off the row.
+			const recentTradePrices = destSellPrices.slice(-1 * c.DAYS_TO_COMPLETE);
+			const destRecentAverageSellPrice = recentTradePrices.length > 0
+				? avg(recentTradePrices)
 				: null;
+			const recentTradeCapMax = recentTradePrices.length > 0
+				? Math.max(...recentTradePrices)
+				: null;
+			const listPrice = destBestSellPrice === null || !Number.isFinite(destBestSellPrice - 0.01)
+				? null
+				: destBestSellPrice - 0.01;
 			const sellPriceCandidates = [
-				destBestSellPrice === null ? null : destBestSellPrice - 0.01,
+				listPrice,
 				destRecentAverageSellPrice
 			].filter(price => price !== null && Number.isFinite(price));
 			const sellPrice = sellPriceCandidates.length > 0 ? Math.min(...sellPriceCandidates) : null;
@@ -371,6 +381,15 @@
 				? 0
 				: Math.min(grossRevenuePerItem, expectedRelists * c.RELIST_FEE_RATE * sellPrice * c.RELIST_REMAINING_FRACTION);
 			const revenuePerItem = grossRevenuePerItem - relistCostPerItem;
+
+			//revenue per item at the listing price, formed exactly as revenuePerItem is at the sell price (the same
+			//tax and listing fee, the same expected relists charged on the price, capped at what the unit nets).
+			//Rivals and the share are not re-derived at that price: only the price differs. Equal to revenuePerItem
+			//whenever the listing price is the sell price. Null without destination sell orders.
+			const listGrossRevenuePerItem = listPrice === null ? 0 : listPrice * (1 - c.SELL_TAX);
+			const listRevenuePerItem = listPrice === null
+				? null
+				: listGrossRevenuePerItem - Math.min(listGrossRevenuePerItem, expectedRelists * c.RELIST_FEE_RATE * listPrice * c.RELIST_REMAINING_FRACTION);
 
 			//dest orders priced close enough to our sellPrice to matter (within SUPPLY_BAND above it). Sellers
 			//parked far above the market are neither supply nor competition. Without a sellPrice, all orders.
@@ -500,6 +519,19 @@
 			const daysToClearRaw = dailyDemand > 0 ? total.volume / (dailyDemand * share) : null;
 			const daysOfSupplyRaw = dailyDemand > 0 && sellPrice !== null ? supplyVolume / dailyDemand : null;
 
+			//what the row would earn if it sold at the listing price instead: the same quantity, cost and days to
+			//clear, only the price swapped. The revenue is the walk's own total moved by the per-item difference
+			//(so a row whose listing price is its sell price gets exactly its own roi and daily profit back, not a
+			//figure a float away). Null without a listing price or a unit; the daily profit also without days to
+			//clear, since there is then no pace to divide by.
+			const listTotalRevenue = listRevenuePerItem === null || total.volume <= 0
+				? null
+				: total.revenue + total.volume * (listRevenuePerItem - revenuePerItem);
+			const listRoi = listTotalRevenue === null ? null : round2(listTotalRevenue / total.cost);
+			const dailyProfitAtListing = listTotalRevenue === null || daysToClearRaw === null
+				? null
+				: (listTotalRevenue - total.cost) / Math.max(daysToClearRaw, 1);
+
 			const common = {
 				daysToClear: daysToClearRaw === null ? null : round2(daysToClearRaw),
 				daysOfSupply: daysOfSupplyRaw === null ? null : round2(daysOfSupplyRaw),
@@ -533,6 +565,18 @@
 				activeDays,
 				supplyVolume,
 				sellPriceMil: sellPrice === null ? null : milsNum(sellPrice, 3),
+				//the listing price (cheapest destination listing - 0.01), the recent-trade cap (the mean of the
+				//last DAYS_TO_COMPLETE profitable days' capped highs) and the max of those days (shown nowhere:
+				//saved for the backtest), each null when there is none; the sell price is the lower of the first
+				//two, and capBoundSellPrice says the cap was the lower one (the listing price is above the sell price)
+				listPriceMil: listPrice === null ? null : milsNum(listPrice, 3),
+				recentTradeCapMil: destRecentAverageSellPrice === null ? null : milsNum(destRecentAverageSellPrice, 3),
+				recentTradeCapMaxMil: recentTradeCapMax === null ? null : milsNum(recentTradeCapMax, 3),
+				capBoundSellPrice: sellPrice !== null && listPrice !== null && sellPrice < listPrice,
+				//the ROI and the daily profit at the listing price (information beside the recommendation, which
+				//still sells at the sell price)
+				listRoi,
+				dailyProfitAtListingMil: dailyProfitAtListing === null ? null : milsNum(dailyProfitAtListing),
 				srcBestSellPriceMil: milsNum(srcBestSellPrice, 3),
 				destBestSellPriceMil: destBestSellPrice === null ? null : milsNum(destBestSellPrice, 3),
 				destBestBuyPriceMil: destBestBuyPrice === null ? null : milsNum(destBestBuyPrice, 3),

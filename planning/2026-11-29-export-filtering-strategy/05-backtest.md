@@ -22,7 +22,8 @@ summary, then a plan amendment); fetching anything but public history.
   (the orders) is unchanged, so every reader of runs keeps working.
 - Size: about 450 bytes an entry as built (the figures live in `recommendation` only, not repeated
   flat beside it); `MAX_PREDICTIONS = 6000` (2.6 MB), the page capping at the same figure with the
-  filtered rows dropped first so a huge table still saves; `RUNS_MAX_BYTES` (4 MB) holds.
+  filtered rows dropped first so a huge table still saves; `RUNS_MAX_BYTES` (5 MiB since M4 added the
+  listing-price figures, about 600 bytes an entry) holds.
   `lib/runs.js` validates the array (absent allowed for older pages) and keeps it when the storage
   budget trims `context`; the run list leaves `predictions` out unless `?predictions=1`, so the
   results page's reads stay small. Tests in `test/runs.test.js` and `test/storage.test.js`.

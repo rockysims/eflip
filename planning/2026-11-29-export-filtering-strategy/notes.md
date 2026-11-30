@@ -226,3 +226,18 @@ a day (cached 24 h after that). Rocky's call whether to tighten the gate (a buy 
 station rather than the region, or a minimum bid) or leave it. Side effect: the table now has
 more rows than the 6,000 saved predictions allow, so the filtered rows past the cap are not saved;
 the shown ones all are.
+
+## M4 review (Fable, 2026-11-29)
+
+Built by a sonnet agent, reviewed and merged: `listPriceMil`, `recentTradeCapMil`,
+`recentTradeCapMaxMil`, `capBoundSellPrice`, `listRoi`, `dailyProfitAtListingMil` in the report
+(the listing-price revenue formed exactly like revenue per item, the walk's total moved by the
+per-item difference so an unbound row gets its own ROI back), the two columns beside ROI and daily
+profit, the cap sentence on the revenue and ROI tooltips, the fields saved with rows and
+predictions, `RUNS_MAX_BYTES` raised to 5 MiB (a prediction is about 600 bytes now; accepted, the
+stale 4 MB mentions corrected). Browser, full run (57 s, warm caches): both columns render and
+sort; of the 98 rows the column filters leave visible, 56 are cap-bound, mostly by 3–7 % (White
+Noise Generation Battery: listing 13.49M, cap 13.09M, ROI 2.5 → 2.58 at listing, daily profit 9.4
+→ 9.9), an unbound row reads "listing 29.99M is the sell price", a no-listing row reads "no
+destination listing, so no listing price". So the cap trims the visible list's revenue by a few
+per cent, not by the large margins the hunch feared; M5 says whether even that is warranted.

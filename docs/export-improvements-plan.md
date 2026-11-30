@@ -51,7 +51,14 @@ orders, destination region history. Changes:
    gating and `activeDaysFraction` unchanged.
 3. **Sell price**: `min(destBestSellPrice - 0.01, destRecentAverageSellPrice)`
    as today (minus the undercut tick), with `destRecentAverageSellPrice` as
-   fallback when no destination orders exist.
+   fallback when no destination orders exist. The first is the *listing price*,
+   the second the *recent-trade cap*: the mean of the last `DAYS_TO_COMPLETE`
+   profitable days' capped highs (each day's high held at the ordinary price or
+   the trailing 10-day mean high, whichever is higher, so a one-day spike does
+   not count). (2026-11-29, M4: the rule is unchanged; the report also shows
+   what the row would earn at the listing price, item 10, and the page's two
+   "at listing" columns say when the cap set the sell price; ruling
+   `2026-11-29--layout--roi-and-daily-profit-at-listing-are-columns-the-sell-price-rule-is-unchanged`.)
 4. **Our share of demand** (amended 2026-11-29, M2 of
    `planning/2026-11-29-export-filtering-strategy`; this item was "competing
    volume" until then: the `volume_remain` of destination sell orders priced
@@ -103,6 +110,22 @@ orders, destination region history. Changes:
     `share` (`1 / (1 + rivals)`, 3 dp), `expectedRelists` (our re-prices over
     the horizon, 2 dp), `relistCostPerItemMil` (what they cost per item, as
     charged off `revenuePerItemMil`, item 17 of Phase 3; 3 dp),
+    `listPriceMil` (the listing price, cheapest destination listing - 0.01, 3 dp;
+    null without destination sell orders), `recentTradeCapMil` (the recent-trade
+    cap, item 3; null when there were no profitable days),
+    `recentTradeCapMaxMil` (the max, not the mean, of the same last
+    `DAYS_TO_COMPLETE` profitable days' capped highs: shown nowhere, saved so
+    the backtest can score it as a candidate cap without a re-estimate; null
+    when none), `capBoundSellPrice` (true when the cap set the sell price: a
+    sell price and a listing price, and the sell price below the listing price),
+    `listRoi` (revenue at the listing price ÷ cost per item, 2 dp) and
+    `dailyProfitAtListingMil` (`(revenue at the listing price - cost per item) x
+    volume ÷ max(daysToClear, 1)`), the last two for the row's own quantity and
+    days to clear with only the price swapped: revenue at the listing price is
+    formed as revenue per item is at the sell price (the same sales tax and
+    listing fee, the expected relists charged on the listing price, never past
+    what the unit nets), `listRoi` is null without a listing price or a unit,
+    `dailyProfitAtListingMil` also without days to clear (2026-11-29, M4),
     `activeSellers`, `daysSinceSellerUpdate` (idle days over every destination
     sell order), `daysSinceInBandSellerUpdate` (the same over the orders within
     `SUPPLY_BAND` above the sell price; the "days idle" cell tooltip),
@@ -288,10 +311,12 @@ Fixtures are small hand-written order/history arrays.
    triaged / total, reports done / enqueued, in flight, paused-until if any,
    elapsed.
 3. Table, sortable by any column, sticky header, numbers right-aligned with
-   thousands separators. Columns (as built, 2026-11-26): select, name, daily
-   profit, ROI, factor, quantity, days of supply left, active sellers, rivals,
-   days idle, avg days idle, km3, active days, cost/item, revenue/item, order
-   cost, order revenue, order profit, days to clear, sold before. With "show
+   thousands separators. Columns (as built, 2026-11-26; 2026-11-29, M4 adds the
+   two "at listing" columns): select, name, daily profit, daily profit at
+   listing, ROI, ROI at listing, factor, quantity, days of supply left, active
+   sellers, rivals, days idle, avg days idle, km3, active days, cost/item,
+   revenue/item, order cost, order revenue, order profit, days to clear, sold
+   before. With "show
    filtered", a row the filter left out shows dim, its reason in the name's
    tooltip. Default sort daily profit desc; live re-sort as rows arrive,
    suspended while the user is editing a row.
@@ -345,7 +370,14 @@ Fixtures are small hand-written order/history arrays.
     `expectedRelists` beside its `rivals` and `share`, and a prediction
     from a page that lacks them saves null. `competingVolume` stays in
     `PREDICTION_FIELDS` and saves null from a report that has none, so older
-    runs still validate.)
+    runs still validate. 2026-11-29, M4: `listRoi`, `dailyProfitAtListingMil`,
+    `listPriceMil`, `recentTradeCapMil` and `recentTradeCapMaxMil` (item 10 of
+    Phase 2) join `ROW_EXTRA_FIELDS` and `PREDICTION_EXTRA_FIELDS`, numbers or
+    null and absent allowed, so a run from before them still validates and the
+    backtest finds the listing price and both candidate caps with the
+    prediction. An entry grew to about 600 bytes, so `RUNS_MAX_BYTES` went from
+    4 to 5 MiB to keep the room 6,000 predictions leave for the copied rows'
+    market context, about 20 KB a row.)
 12. **Column filters carry the single-column limits.** The min/max filter
     under each numeric column is seeded in versions (`colFiltersSeedVersion`,
     which reads the older flag `colFiltersSeeded` as version 1, so a bound the
@@ -526,7 +558,7 @@ Fixtures are small hand-written order/history arrays.
     before the walk, so the marginal ROI stop and the 1-unit floor see the net
     revenue, and `relistCostPerItemMil` and `expectedRelists` are in the
     report.
-18. **Share and relist words** (2026-11-29, M2). The quantity help defines the
+18. **Share, relist and listing words** (2026-11-29, M2, M4). The quantity help defines the
     share ("your part of the station's sell-side demand, 1 ÷ (1 + rivals): each
     rival undercuts you and you undercut back, so the rivals + 1 sellers take
     turns at the front") and rivals where it first appears; its tooltip reads
@@ -540,6 +572,31 @@ Fixtures are small hand-written order/history arrays.
     × 1 a day × 5 days, at 0.6% on half the stock)" (or "no relists expected",
     or "capped at the item's net" when the charge took the whole of it); the
     ROI and order revenue helps and tooltips name the relists too.
+    **The listing price and the recent-trade cap** (M4). "ROI at listing", right
+    after ROI, shows the ROI the row would have if it sold at the listing price;
+    its help: "revenue at the listing price (cheapest destination listing −
+    0.01), after this run's 3.75% sales tax, 0.6% listing fee and the expected
+    relists, ÷ cost/item. The recommendation uses the lower of the listing price
+    and the recent-trade cap (the mean of the last 5 profitable days' highs,
+    each capped against one-day spikes; 5 is the days-to-clear horizon); when
+    the cap is lower, this column shows what the listing price would earn
+    instead. Blank without a destination listing". Its tooltip: "listing 13.99M;
+    the recent-trade cap 10.8M set the sell price (listing 30% above it)", or
+    "listing 13.99M is the sell price" when the listing is the lower. "Daily
+    profit at listing", right after daily profit: help "profit on the quantity
+    at the listing price (cheapest destination listing − 0.01) ÷ max(days to
+    clear, 1), in millions. Same quantity and days to clear as daily profit; only
+    the price differs. Blank without a destination listing, and without demand to
+    set a pace (no days to clear)" with the blended-figure sentence of daily
+    profit, and its tooltip "(13.99M × (1 − 3.75% − 0.6%) − relists − 7.2M
+    cost/item) × 25 = 125M over max(5 days to clear, 1)" (the relists term only
+    when relists are expected). The revenue/item and ROI tooltips end with "; the
+    recent-trade cap 10.8M set the sell price, the listing is 13.99M (30% above)"
+    when the cap set the sell price (`capBoundSellPrice`), and their helps define
+    the cap. Both new columns sort and filter like the other numeric ones (no
+    seeded bound), their cells are never coloured for this, and the dotted mark of
+    daily profit (demand observed) sits on daily profit at listing too, since its
+    days to clear follow the same demand; ROI at listing has none, like ROI.
 
 ## Gates
 

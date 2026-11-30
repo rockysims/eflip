@@ -46,17 +46,28 @@
 	// characters sold at the destination in the last 90 days (POST /api/sold-before), null when none or unknown.
 	const SOLD_FIELDS = Object.freeze(['soldBeforeUnits']);
 	// The competition figures a run keeps per row, after the sold-before one, from the row's report (the copied
-	// quantity's; they do not depend on the quantity): our share of the destination's demand (1 / (1 + rivals)), the
-	// rivals (competing sellers), the re-prices expected over the horizon and what they cost per item, in millions
-	// (off revenue per item). Numbers or null, and tolerant: a page from before M2 leaves them out and the run
-	// saves null, like OBSERVED_FIELDS. The prediction entries carry the same four (PREDICTION_EXTRA_FIELDS).
-	const ROW_EXTRA_FIELDS = Object.freeze(['share', 'rivals', 'expectedRelists', 'relistCostPerItemMil']);
+	// quantity's; the first four do not depend on the quantity): our share of the destination's demand
+	// (1 / (1 + rivals)), the rivals (competing sellers), the re-prices expected over the horizon and what they cost
+	// per item, in millions (off revenue per item). Then the listing-price figures (M4): the ROI and the daily profit
+	// the row would earn at the cheapest destination listing - 0.01 (those two are the copied quantity's), that listing
+	// price, the recent-trade cap (the mean of the last days-to-clear-horizon profitable days' capped highs) and the
+	// max of those same days, which the backtest scores as a candidate cap (the last three in millions). Numbers or
+	// null, and tolerant: a page from before a field existed leaves it out and the run saves null, like
+	// OBSERVED_FIELDS. The prediction entries carry the same ones (PREDICTION_EXTRA_FIELDS).
+	const ROW_EXTRA_FIELDS = Object.freeze([
+		'share', 'rivals', 'expectedRelists', 'relistCostPerItemMil',
+		'listRoi', 'dailyProfitAtListingMil', 'listPriceMil', 'recentTradeCapMil', 'recentTradeCapMaxMil'
+	]);
 	// What a saved prediction (the run's `predictions`, one per table row) keeps beside the recommendation (which
 	// already holds the PREDICTION_FIELDS, so they are not repeated): the factor-1 report's ROI, the share of the
 	// days considered that had trades, and the expected rivals, then the share of demand, the ROI at the listing
-	// price, the expected relists over the horizon and what they cost per item (in millions, off revenue). The ROI at
-	// the listing price does not exist in a report yet (a later milestone adds it), so it saves as null until then.
-	const PREDICTION_EXTRA_FIELDS = Object.freeze(['roi', 'activeDaysFraction', 'rivals', 'share', 'listRoi', 'relistCostPerItemMil', 'expectedRelists']);
+	// price, the expected relists over the horizon and what they cost per item (in millions, off revenue), then the
+	// daily profit at the listing price, the listing price, the recent-trade cap and the max of the same days
+	// (M4; null without a destination listing, or without profitable days for the two caps).
+	const PREDICTION_EXTRA_FIELDS = Object.freeze([
+		'roi', 'activeDaysFraction', 'rivals', 'share', 'listRoi', 'relistCostPerItemMil', 'expectedRelists',
+		'dailyProfitAtListingMil', 'listPriceMil', 'recentTradeCapMil', 'recentTradeCapMaxMil'
+	]);
 	// How many predictions a run keeps (lib/runs.js refuses more): every row of the table, not only the copied
 	// ones, and the export triage can leave a few thousand. Past the cap the rows the filters hid go first,
 	// so a huge table still saves and the rows that were shown are all there.
@@ -178,7 +189,7 @@
 	//     base is the factor-1 estimate (the recommendation), report the estimate for the quantity (the
 	//     same object at factor 1); a row without base falls back to report. A row keeps its report's
 	//     OBSERVED_FIELDS after the prediction fields, then its soldBefore ({units, ...} or null) as
-	//     SOLD_FIELDS, then its report's ROW_EXTRA_FIELDS (share, rivals, expected relists and their cost).
+	//     SOLD_FIELDS, then its report's ROW_EXTRA_FIELDS (share, rivals, expected relists and their cost, the listing-price figures).
 	//   allRows: every row the table had at the copy, shown, filtered and stocked alike, {typeId, name,
 	//     isAlwaysShow, base, report}; they become `predictions`, with no market context (that stays keyed by
 	//     the copied rows). Left out, the copied rows are the table's rows.

@@ -517,8 +517,10 @@ test('regression: realistic fixture produces the full report shape', () => {
 	assert.deepEqual(Object.keys(report).sort(), [
 		'activeDaysFraction',
 		'activeSellers',
+		'capBoundSellPrice',
 		'costPerItemMil',
 		'dailyDemand',
+		'dailyProfitAtListingMil',
 		'dailyProfitMil',
 		'daysOfSupply',
 		'daysSinceInBandSellerUpdate',
@@ -526,7 +528,11 @@ test('regression: realistic fixture produces the full report shape', () => {
 		'daysToClear',
 		'expectedRelists',
 		'filteredReason',
+		'listPriceMil',
+		'listRoi',
 		'profitPerItemMil',
+		'recentTradeCapMaxMil',
+		'recentTradeCapMil',
 		'relistCostPerItemMil',
 		'revenuePerItemMil',
 		'roi',
@@ -536,7 +542,7 @@ test('regression: realistic fixture produces the full report shape', () => {
 		...CONTEXT_KEYS
 	].sort());
 	for (const [key, val] of Object.entries(report)) {
-		if (key === 'filteredReason' || key === 'stopReason' || key === 'floored') continue; // text and a boolean
+		if (key === 'filteredReason' || key === 'stopReason' || key === 'floored' || key === 'capBoundSellPrice') continue; // text and booleans
 		if (val === null && (key === 'stopPriceMil' || key === 'stopRoi')) continue; // null when the demand cap bound
 		if (val === null && key === 'targetVolume') continue; // null for a recommendation
 		if (key === 'avgDaysIdleCensored') { assert.equal(val, false); continue; } // a boolean
@@ -592,6 +598,14 @@ test('regression: realistic fixture produces the full report shape', () => {
 		daysSinceSellerUpdate: 1.25,
 		daysSinceInBandSellerUpdate: 1.25, // every order is within the 75% band, so same as daysSinceSellerUpdate
 		activeDaysFraction: 0.86,
+		// the listing (24.50M - 0.01) is below the recent-trade cap, so the sell price is the listing price and
+		// the listing columns repeat the row's own ROI and daily profit
+		listPriceMil: 24.49,
+		recentTradeCapMil: 27.51, // mean of the last 5 profitable days' highs, 27.0 / 27.216 / 27.432 / 27.864 / 28.08M
+		recentTradeCapMaxMil: 28.08, // the newest of them
+		capBoundSellPrice: false,
+		listRoi: 1.85,
+		dailyProfitAtListingMil: 11.6,
 		filteredReason: null
 	});
 	assert.ok(report.roi >= defaultConfig.MIN_ROI);
@@ -1172,4 +1186,120 @@ test('relists: RELIST_FEE_RATE 0 restores the revenue before relists exactly', (
 	assert.equal(charged.relistCostPerItemMil, Number(roundMils(RELIST_PER_ITEM, 3)));
 	assert.equal(charged.revenuePerItemMil, Number(roundMils(Math.floor(REVENUE_PER_ITEM), 3)));
 	assert.equal(charged.roi, Math.round(REVENUE_PER_ITEM / (1.1 * M) * 100) / 100);
+});
+
+// The listing-price figures: what the row would earn if it sold at the cheapest destination listing - 0.01
+// instead of the sell price (the lower of that and the recent-trade cap). Information beside the recommendation:
+// the sell price, the quantity and every existing figure are the ones the tests above pin.
+const LIST_MIL = 12 * M - 0.01; // relistCase's one rival lists at 12M
+const round2Test = num => Math.round(num * 100) / 100;
+
+test('listing below the cap: the sell price is the listing price, so the listing figures repeat the row\'s own', () => {
+	// best listing 9M => listing price 9M - 0.01, under the history's 10M cap
+	const report = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW });
+	assert.equal(report.listPriceMil, 8.99); // 9M - 0.01, truncated
+	assert.equal(report.sellPriceMil, report.listPriceMil);
+	assert.equal(report.recentTradeCapMil, 10);
+	assert.equal(report.capBoundSellPrice, false);
+	assert.equal(report.listRoi, report.roi);
+	assert.equal(report.dailyProfitAtListingMil, report.dailyProfitMil);
+	assert.ok(report.listRoi > 0 && report.dailyProfitAtListingMil > 0);
+});
+
+test('listing above the cap: the cap sets the sell price and the listing figures show the price a stepped-up book would pay', () => {
+	// one rival at 12M, history flat at 10M: the cap (10M) is the sell price, the listing price 12M - 0.01 sits above it.
+	// 1 rival over 5 days = 5 relists; share 1/2 => 25 units from the 1M order (1.1M a unit with the haul)
+	const report = relistCase([sellOrder(1 * M, 1000)]);
+	assert.equal(report.sellPriceMil, 10);
+	assert.equal(report.listPriceMil, 11.99); // 12M - 0.01, truncated
+	assert.equal(report.recentTradeCapMil, 10);
+	assert.equal(report.capBoundSellPrice, true);
+	assert.equal(report.volume, 25);
+	assert.equal(report.daysToClear, 5);
+	// the rule itself is untouched: the sell price is the cap, so revenue per item is the cap's, after 5 relists at 10M
+	assert.equal(report.relistCostPerItemMil, Number(roundMils(5 * defaultConfig.RELIST_FEE_RATE * 10 * M * 0.5, 3)));
+	assert.equal(report.revenuePerItemMil, Number(roundMils(Math.floor(10 * M * (1 - defaultConfig.SELL_TAX) - 5 * defaultConfig.RELIST_FEE_RATE * 10 * M * 0.5), 3)));
+
+	// the relists are charged at the listing price: 5 x 2.4% x half the stock of a 12M unit = 0.72M (0.6M at 10M)
+	const gross = LIST_MIL * (1 - defaultConfig.SELL_TAX);
+	const relistsAtListing = Math.min(gross, 5 * defaultConfig.RELIST_FEE_RATE * LIST_MIL * 0.5);
+	const listRevenue = gross - relistsAtListing;
+	assert.ok(relistsAtListing > report.relistCostPerItemMil * M, 'the relist charge follows the price');
+	assert.equal(report.listRoi, round2Test(listRevenue / (1.1 * M)));
+	assert.ok(report.listRoi > report.roi);
+	// same quantity, cost and days to clear; only the price differs
+	assert.equal(report.dailyProfitAtListingMil, Number(roundMils((listRevenue - 1.1 * M) * 25 / Math.max(5, 1))));
+	assert.ok(report.dailyProfitAtListingMil > report.dailyProfitMil);
+
+	// without relists the listing's revenue is the price less the tax and listing fee alone
+	const free = relistCase([sellOrder(1 * M, 1000)], { RELIST_FEE_RATE: 0 });
+	assert.equal(free.listRoi, round2Test(gross / (1.1 * M)));
+});
+
+test('no destination orders: the listing figures are null and the cap comes from history', () => {
+	const report = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: [], destDays: baseDays(), now: NOW });
+	assert.equal(report.sellPriceMil, 10); // the recent-trade cap alone
+	assert.equal(report.listPriceMil, null);
+	assert.equal(report.listRoi, null);
+	assert.equal(report.dailyProfitAtListingMil, null);
+	assert.equal(report.capBoundSellPrice, false);
+	assert.equal(report.recentTradeCapMil, 10);
+	assert.equal(report.recentTradeCapMaxMil, 10);
+	assert.ok(report.volume > 0 && report.roi > 0, 'the row itself is unchanged');
+
+	// no history either: no cap, no listing, no sell price
+	const none = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: [], destDays: [], now: NOW });
+	assert.equal(none.recentTradeCapMil, null);
+	assert.equal(none.recentTradeCapMaxMil, null);
+	assert.equal(none.listPriceMil, null);
+	assert.equal(none.listRoi, null);
+	assert.equal(none.capBoundSellPrice, false);
+});
+
+test('the recent-trade cap: the mean of the last DAYS_TO_COMPLETE profitable days\' capped highs, and the max of those same days', () => {
+	// 25 days at 10M then five rising days (10, 12, 14, 16, 18M). Each day's high is capped at the trailing
+	// 10-day mean high, so the five capped highs are 10, 10.2, 10.6, 11.2 and 12M: mean 10.8M, max 12M
+	const rising = [...flatHistory(6, 30, 10 * M, 10)];
+	[10, 12, 14, 16, 18].forEach((price, i) => rising.push(flatDay(5 - i, price * M, 10)));
+	const report = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: [], destDays: rising, now: NOW });
+	assert.equal(report.recentTradeCapMil, 10.8);
+	assert.equal(report.recentTradeCapMaxMil, 12);
+	assert.ok(report.recentTradeCapMaxMil >= report.recentTradeCapMil);
+	// the sell price with no listing is the mean cap, never the max
+	assert.equal(report.sellPriceMil, report.recentTradeCapMil);
+
+	// a flat history: mean and max agree
+	const flat = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW });
+	assert.equal(flat.recentTradeCapMaxMil, flat.recentTradeCapMil);
+	// only the last DAYS_TO_COMPLETE days count: a spike older than that moves neither
+	const old = [...flatHistory(7, 30, 10 * M, 10), flatDay(6, 10 * M, 10)];
+	const oldReport = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: [], destDays: [...old, ...flatHistory(1, 5, 10 * M, 10)], now: NOW });
+	assert.equal(oldReport.recentTradeCapMaxMil, 10);
+	assert.equal(oldReport.recentTradeCapMil, 10);
+});
+
+test('listing figures: a floored row uses its 1 unit; an empty book and a row with no pace have nothing to divide by', () => {
+	// five just-touched rivals at 12M against 1/day of demand: the walk buys nothing, 1 unit shown (see the cap-under-one-unit test)
+	const destOrders = [1, 2, 3, 4, 5].map(() => sellOrder(12 * M, 10, 0));
+	const floored = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders, destDays: flatHistory(1, 30, 10 * M, 1), now: NOW });
+	assert.equal(floored.floored, true);
+	assert.equal(floored.capBoundSellPrice, true);
+	// one unit: 11.99999M less 10.4 % less 25 relists x 2.4% x half of it
+	const unit = LIST_MIL * (1 - defaultConfig.SELL_TAX - 25 * defaultConfig.RELIST_FEE_RATE * 0.5);
+	assert.equal(floored.listRoi, round2Test(unit / (1.1 * M)));
+	assert.equal(floored.dailyProfitAtListingMil, Number(roundMils((unit - 1.1 * M) / Math.max(6, 1))));
+
+	// an empty book: no unit to price, so no ROI or daily profit, but the listing price is still shown
+	const empty = computeItemReport({ srcOrders: [sellOrder(1 * M, 0)], destOrders: baseDest(), destDays: baseDays(), now: NOW });
+	assert.equal(empty.volume, 0);
+	assert.equal(empty.listPriceMil, 8.99);
+	assert.equal(empty.listRoi, null);
+	assert.equal(empty.dailyProfitAtListingMil, null);
+
+	// a listing and no history: the unit is shown at the listing price but there is no demand, so no days to clear
+	const noPace = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: [sellOrder(9 * M, 3)], destDays: [], now: NOW });
+	assert.equal(noPace.floored, true);
+	assert.equal(noPace.daysToClear, null);
+	assert.equal(noPace.listRoi, noPace.roi);
+	assert.equal(noPace.dailyProfitAtListingMil, null);
 });

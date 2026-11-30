@@ -727,7 +727,7 @@ outside `requireConfigured`, 58 tests. As built:
   and `DELETE` are not built yet (Phase 6 or 8 adds them if a page needs one run's context).
 - Context orders keep `order_id`, `volume_total` and `min_volume` beyond the plan's five fields;
   history keeps the rows the estimator read (90 days). A run is about 18 KB per row; the POST cap
-  is 4 MB (about 220 rows), the route's own parser limit (`RUNS_MAX_BYTES`); `server.js`'s 5 MB
+  is 5 MiB (about 220 rows plus the table's predictions; 4 MB until 2026-11-29), the route's own parser limit (`RUNS_MAX_BYTES`); `server.js`'s 5 MB
   parser serves only the `/file` cache routes.
 - Rows with `qty` under 1 are left out; a copy with no such row posts nothing. A failed save
   shows "Copied (run not saved)" on the button and the clipboard still works.

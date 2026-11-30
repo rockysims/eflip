@@ -879,6 +879,19 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 	};
 	const REPRICES_TXT = cfg.REPRICES_PER_RIVAL_PER_DAY === 1 ? 'one re-price' : `${cfg.REPRICES_PER_RIVAL_PER_DAY} re-prices`;
 	const hasRelists = (r) => r.report.relistCostPerItemMil > 0;
+	// The listing price and the recent-trade cap (the mean of the last days-to-clear-horizon profitable days' capped
+	// highs): the sell price is the lower of the two. When the cap is the lower one (the report's capBoundSellPrice),
+	// the tooltips of the sell price and of the ROI say so and by how much the listing exceeds it: "the recent-trade
+	// cap 10.8M set the sell price, the listing is 13.99M (30% above)". Information, not a limit: no colour.
+	const listingAbovePct = (rep) => rep.recentTradeCapMil > 0 && typeof rep.listPriceMil === 'number'
+		? `${nf.format(Math.round((rep.listPriceMil / rep.recentTradeCapMil - 1) * 100))}%`
+		: null;
+	const capSentence = (r) => {
+		const rep = r.report;
+		if (!rep.capBoundSellPrice) return '';
+		const above = listingAbovePct(rep);
+		return `; the recent-trade cap ${mil(rep.recentTradeCapMil)} set the sell price, the listing is ${mil(rep.listPriceMil)}${above === null ? '' : ` (${above} above)`}`;
+	};
 	// What bound the recommended quantity (the factor-1 report `base`): the demand cap and the limit that cut it.
 	const recommendedClause = (base, minRoi) => {
 		const head = `Demand cap ${nf.format(base.horizonVolume)} (${base.dailyDemand}/day × share ${base.share} × ${runDaysToComplete} days)`;
@@ -956,12 +969,34 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 			help: `profit on the quantity ÷ max(days to clear, 1), in millions. Red when outside the column's min/max (the default min is the old filter limit, 1M/day). ${BLENDED_HELP}`,
 			tip: (r) => `${mil(r.report.profitPerItemMil)} profit/item × ${nf.format(orderQty(r))} = ${mil(Math.round(r.report.profitPerItemMil * r.report.volume * 100) / 100)}, over max(${r.report.daysToClear ?? '?'} days to clear, 1)`,
 			mark: demandMark },
+		{ key: 'dailyProfitAtListingMil', label: 'daily profit at listing', val: (r) => num(r.report.dailyProfitAtListingMil), fmt: fmtMil,
+			help: `profit on the quantity at the listing price (cheapest destination listing − 0.01) ÷ max(days to clear, 1), in millions. Same quantity and days to clear as daily profit; only the price differs. Blank without a destination listing, and without demand to set a pace (no days to clear). ${BLENDED_HELP}`,
+			tip: (r) => {
+				const rep = r.report;
+				if (typeof rep.listPriceMil !== 'number') return 'no destination listing, so no listing price';
+				if (typeof rep.dailyProfitAtListingMil !== 'number') return `listing ${mil(rep.listPriceMil)}; ${rep.volume === 0 ? 'no unit to price' : 'no demand, so no days to clear'}`;
+				const relists = rep.expectedRelists > 0 && r.fees.listingFee > 0 ? ' − relists' : '';
+				const total = Math.round(rep.dailyProfitAtListingMil * Math.max(rep.daysToClear, 1) * 100) / 100;
+				return `(${mil(rep.listPriceMil)} × (1 − ${feePct(r.fees.salesTax)} − ${feePct(r.fees.listingFee)})${relists} − ${mil(rep.costPerItemMil)} cost/item) × ${nf.format(orderQty(r))} = ${mil(total)} over max(${rep.daysToClear} days to clear, 1)`;
+			},
+			mark: demandMark },
 		{ key: 'roi', label: 'ROI', val: (r) => num(r.report.roi), fmt: fmtRoi,
-			help: () => `revenue/item ÷ cost/item for the quantity, revenue being after this run's ${feePct(runFees.salesTax)} sales tax, ${feePct(runFees.listingFee)} listing fee and the expected relists, the re-prices that answer the undercuts of rival sellers (the header says where the rates come from; revenue/item has the working). The recommendation stops at the min ROI (${runMinRoi}x), so only a factor above 1 or a 1-unit 'nothing to buy' row goes below it. Red when outside the column's min/max (its min starts at the min ROI and follows that input until you set your own)`,
+			help: () => `revenue/item ÷ cost/item for the quantity, revenue being after this run's ${feePct(runFees.salesTax)} sales tax, ${feePct(runFees.listingFee)} listing fee and the expected relists, the re-prices that answer the undercuts of rival sellers (the header says where the rates come from; revenue/item has the working). The recommendation stops at the min ROI (${runMinRoi}x), so only a factor above 1 or a 1-unit 'nothing to buy' row goes below it. When the recent-trade cap (the mean of the last ${runDaysToComplete} profitable days' highs, see ROI at listing) set the sell price below the cheapest listing, the tooltip says so. Red when outside the column's min/max (its min starts at the min ROI and follows that input until you set your own)`,
 			tip: (r) => `${mil(r.report.revenuePerItemMil)} ÷ ${mil(r.report.costPerItemMil)}; revenue is after ${feePct(r.fees.salesTax)} sales tax`
 				+ (hasRelists(r)
 					? `, ${feePct(r.fees.listingFee)} listing fee and ${mil(r.report.relistCostPerItemMil)} expected relists`
-					: ` and ${feePct(r.fees.listingFee)} listing fee; no relists expected`) },
+					: ` and ${feePct(r.fees.listingFee)} listing fee; no relists expected`)
+				+ capSentence(r) },
+		{ key: 'listRoi', label: 'ROI at listing', val: (r) => num(r.report.listRoi), fmt: fmtRoi,
+			help: () => `revenue at the listing price (cheapest destination listing − 0.01), after this run's ${feePct(runFees.salesTax)} sales tax, ${feePct(runFees.listingFee)} listing fee and the expected relists, ÷ cost/item. The recommendation uses the lower of the listing price and the recent-trade cap (the mean of the last ${runDaysToComplete} profitable days' highs, each capped against one-day spikes; ${runDaysToComplete} is the days-to-clear horizon); when the cap is lower, this column shows what the listing price would earn instead. Blank without a destination listing`,
+			tip: (r) => {
+				const rep = r.report;
+				if (typeof rep.listPriceMil !== 'number') return 'no destination listing, so no listing price';
+				const noUnit = typeof rep.listRoi === 'number' ? '' : '; no unit to price';
+				if (!rep.capBoundSellPrice) return `listing ${mil(rep.listPriceMil)} is the sell price${noUnit}`;
+				const above = listingAbovePct(rep);
+				return `listing ${mil(rep.listPriceMil)}; the recent-trade cap ${mil(rep.recentTradeCapMil)} set the sell price${above === null ? '' : ` (listing ${above} above it)`}${noUnit}`;
+			} },
 		{ key: 'factor', label: 'factor', val: (r) => r.factor, help: 'multiplier on the recommended quantity. The row is re-estimated for ceil(recommended × factor), bought for real up the source book. Clear a row\'s factor to follow the global factor again' },
 		{ key: 'qty', label: 'quantity', val: orderQty, fmt: fmtNum,
 			help: () => `recommended × factor, bought for real up the source book, so cost/item, ROI, the order totals, days to clear and daily profit are for this quantity. Recommended = ${runDaysToComplete} days of demand × your share, bought while each order still clears ${runMinRoi}x ROI; a factor above 1 buys past that floor. Your share is your part of the station's sell-side demand, 1 ÷ (1 + rivals): each rival undercuts you and you undercut back, so the rivals + 1 sellers take turns at the front (rivals: the expected undercutters, see the rivals column). Stock already listed there is not subtracted: you list below it. The cell tooltip names the limit that bound. When nothing is worth buying the row shows 1 unit so its figures are real, filtered as 'nothing to buy'`,
@@ -1012,13 +1047,13 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 			help: `average source price over the orders bought, plus ${pct(HAULING_REWARD_FRACTION)} hauling reward`,
 			tip: (r) => `cheapest source order ${mil(r.report.srcBestSellPriceMil)} + ${pct(HAULING_REWARD_FRACTION)} haul (averaged up the book)` },
 		{ key: 'revenuePerItemMil', label: 'revenue/item', val: (r) => num(r.report.revenuePerItemMil), fmt: fmtMil,
-			help: () => `sell price − ${feePct(runFees.salesTax)} sales tax − ${feePct(runFees.listingFee)} listing fee − the expected relists (${REPRICES_TXT} per rival a day over the horizon, each at the listing fee rate on ${STOCK_LEFT_TXT}, never more than the item nets). The rates are this run's; the header says where they come from. Sell price = the lower of (cheapest destination listing − 0.01) and the recent sell-side trade average`,
+			help: () => `sell price − ${feePct(runFees.salesTax)} sales tax − ${feePct(runFees.listingFee)} listing fee − the expected relists (${REPRICES_TXT} per rival a day over the horizon, each at the listing fee rate on ${STOCK_LEFT_TXT}, never more than the item nets). The rates are this run's; the header says where they come from. Sell price = the lower of (cheapest destination listing − 0.01) and the recent-trade cap, the mean of the last ${runDaysToComplete} profitable days' highs, each capped against one-day spikes; when the cap is the lower one the tooltip says so and how far the listing is above it (ROI at listing shows what the listing price would earn)`,
 			tip: (r) => {
 				const rep = r.report;
 				const relists = hasRelists(r)
 					? ` − ${mil(rep.relistCostPerItemMil)} expected relists (${relistWorking(r)}${rep.revenuePerItemMil === 0 ? "; capped at the item's net" : ''})`
 					: '; no relists expected';
-				return `sell price ${mil(rep.sellPriceMil)} − ${feePct(r.fees.salesTax)} sales tax − ${feePct(r.fees.listingFee)} listing fee${relists}; ${rep.destBestSellPriceMil === null ? 'no destination listing, so the sell price is the recent sell-side trade average' : `cheapest listing ${mil(rep.destBestSellPriceMil)}`}`;
+				return `sell price ${mil(rep.sellPriceMil)} − ${feePct(r.fees.salesTax)} sales tax − ${feePct(r.fees.listingFee)} listing fee${relists}; ${rep.destBestSellPriceMil === null ? 'no destination listing, so the sell price is the recent sell-side trade average' : `cheapest listing ${mil(rep.destBestSellPriceMil)}`}${capSentence(r)}`;
 			},
 			mark: (r) => rivalsMark(r) === null ? null : `rivals ${rivalsMark(r)}` },
 		{ key: 'orderCost', label: 'order cost', val: orderCost, fmt: fmtTotal,
