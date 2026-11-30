@@ -6,3 +6,4 @@
 - Why: "its the most recent rate that should be used (not the average)" (owner's words, 2026-11-29).
 - Pattern: none
 - Status: ruling
+- Note (2026-11-30): the character is no longer the last seller at the destination by rule: it is chosen by the "seller" Run input (2026-11-30--layout--seller-is-a-run-input), which selects that last seller until the owner picks another. The newest paired rows are read from the chosen character's own ledger alone, and the header names the seller ("Ivan: defaults, no paired sale or listing at Amarr in 90 days" when that ledger has no pair).

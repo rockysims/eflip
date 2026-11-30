@@ -3,9 +3,10 @@
 // the server's book log covers the window with what that log observed (POST /api/market-stats; the log is
 // ESI data the server stored). The "sold before" column is a fact about the user's own trades, from the server's
 // ledger (POST /api/sold-before; the ledger is ESI wallet data the server stored). The sales tax and listing fee
-// the estimate charges are the newest paired rows of that ledger too (GET /api/fee-rates, read once when Run is
-// pressed; the estimate's defaults without them). Fuzzwork aggregates are used ONLY for triage (deciding which
-// types get a full report).
+// the estimate charges are the newest paired rows of that ledger too, of the character picked in the "seller" input
+// (GET /api/fee-rates answers every linked character's; read when the page loads and again when Run is pressed; the
+// estimate's defaults without them). Fuzzwork aggregates are used ONLY for triage (deciding which types get a full
+// report).
 const {
 	roundNonZero,
 	constants: {
@@ -192,56 +193,80 @@ const createSoldBeforeFetcher = ({ stationId, sourceStationId = null, days = SOL
 
 //--- fee rates
 
-// The sales tax and listing fee a run charges, read once when Run is pressed (GET /api/fee-rates, from the server's
-// ledger: no ESI call). `fees` on this page is {salesTax, listingFee, sources, unavailable}: the two rates as numbers
-// (the estimate's SELL_TAX is their sum) and, for the header, where each came from ({character, at, approx}, null for
-// the default). `unavailable` is true when the server could not be asked at all.
+// The sales tax and listing fee a run charges, read when Run is pressed (GET /api/fee-rates, from the server's
+// ledger: no ESI call), from the ledger of the seller the "seller" input names. `fees` on this page is {salesTax,
+// listingFee, sources, seller, unavailable}: the two rates as numbers (the estimate's SELL_TAX is their sum), for
+// the header where each came from ({character, at, approx}, null for the default), the seller the rates were read
+// for ({characterId, name}, null when the answer lists none) and `unavailable`, true when the server could not be
+// asked at all.
 const FEE_RATES_TIMEOUT_MS = 5000;
+const FEE_RATES_WINDOW_DAYS = 90; // lib/fee-rates.js WINDOW_DAYS: a pair older than this is not read
 
 // 0.0375 -> "3.75", 0.08 -> "8": up to two decimals, no trailing zeros
 const ratePercent = (rate) => String(+(rate * 100).toFixed(2));
 
-// The answer of GET /api/fee-rates ({salesTax, listingFee}, each {rate, source, characterName, at}), or null when it
-// could not be had. A side the ledger gave (source 'ledger', a rate under 50 %, a date) is used; any other is the
-// estimate's default, so a half-answer or a garbled one never reaches the estimate.
-const feesFromAnswer = (answer) => {
+// The entry of `answer.sellers` for `sellerId`, or null.
+const sellerOf = (answer, sellerId) => {
+	const sellers = answer && Array.isArray(answer.sellers) ? answer.sellers : [];
+	return sellers.find(seller => seller && seller.characterId === sellerId) || null;
+};
+// how a seller is shown: the name the token store holds, else the id
+const sellerName = (seller) => seller.characterName || `character ${seller.characterId}`;
+
+// The answer of GET /api/fee-rates ({sellers: [{characterId, characterName, salesTax, listingFee, ...}], suggestedId}),
+// or null when it could not be had, read for the seller `sellerId` (null, or one the answer does not list: none). A
+// side the ledger gave (source 'ledger', a rate under 50 %, a date) is used; any other is the estimate's default,
+// so a half-answer or a garbled one never reaches the estimate.
+const feesFromAnswer = (answer, sellerId = null) => {
+	const seller = sellerOf(answer, sellerId);
 	const side = (given, fallback) => {
-		if (!given || given.source !== 'ledger' || typeof given.rate !== 'number' || !(given.rate >= 0 && given.rate < 0.5) || typeof given.at !== 'string') {
+		if (!seller || !given || given.source !== 'ledger' || typeof given.rate !== 'number' || !(given.rate >= 0 && given.rate < 0.5) || typeof given.at !== 'string') {
 			return { rate: fallback, from: null };
 		}
-		const character = given.characterName || (given.characterId ? `character ${given.characterId}` : 'ledger');
-		return { rate: given.rate, from: { character, at: given.at.slice(0, 10), approx: given.approx === true } };
+		return { rate: given.rate, from: { character: sellerName(seller), at: given.at.slice(0, 10), approx: given.approx === true } };
 	};
-	const tax = side(answer && answer.salesTax, estimate.SALES_TAX_DEFAULT);
-	const listing = side(answer && answer.listingFee, estimate.BROKER_FEE_DEFAULT);
-	return { salesTax: tax.rate, listingFee: listing.rate, sources: { salesTax: tax.from, listingFee: listing.from }, unavailable: !answer };
+	const tax = side(seller && seller.salesTax, estimate.SALES_TAX_DEFAULT);
+	const listing = side(seller && seller.listingFee, estimate.BROKER_FEE_DEFAULT);
+	return {
+		salesTax: tax.rate,
+		listingFee: listing.rate,
+		sources: { salesTax: tax.from, listingFee: listing.from },
+		seller: seller ? { characterId: seller.characterId, name: sellerName(seller) } : null,
+		unavailable: !answer
+	};
 };
 // what a run charges without a ledger answer (before the first Run, and when the ledger has no pair)
 const DEFAULT_FEES = Object.freeze(feesFromAnswer({}));
 
 // "Grant, paid 2026-11-27": whose rows the rates are and when they were paid, or why they are the defaults.
-const feesSourceText = (fees) => {
+const feesSourceText = (fees, stationName = 'the destination') => {
 	const { salesTax: tax, listingFee: listing } = fees.sources;
-	if (!tax && !listing) return fees.unavailable ? 'defaults: fee rates unavailable' : 'defaults: no ledger';
+	if (!tax && !listing) {
+		if (fees.unavailable) return 'defaults: fee rates unavailable';
+		if (!fees.seller) return 'defaults: no ledger';
+		return `${fees.seller.name}: defaults, no paired sale or listing at ${stationName} in ${FEE_RATES_WINDOW_DAYS} days`;
+	}
 	if (tax && listing && tax.character === listing.character) {
 		return tax.at === listing.at ? `${tax.character}, paid ${tax.at}` : `${tax.character}, tax paid ${tax.at}, listing paid ${listing.at}`;
 	}
 	const part = (word, from) => (from ? `${word}: ${from.character}, paid ${from.at}` : `${word}: default`);
 	return `${part('tax', tax)}; ${part('listing', listing)}`;
 };
-// the report header's part: "fees 3.75 % tax + 2.4 % listing (Grant, paid 2026-11-27)"
-const feesText = (fees) => `fees ${ratePercent(fees.salesTax)} % tax + ${ratePercent(fees.listingFee)} % listing (${feesSourceText(fees)})`;
+// the report header's part: "fees 3.75 % tax + 2.4 % listing (Grant, paid 2026-11-27)"; `stationName` is the destination
+const feesText = (fees, stationName) => `fees ${ratePercent(fees.salesTax)} % tax + ${ratePercent(fees.listingFee)} % listing (${feesSourceText(fees, stationName)})`;
 // the header's tooltip: what the fees are and where each came from
-const feesTitle = (fees) => {
+const feesTitle = (fees, stationName = 'the destination') => {
 	const { salesTax: tax, listingFee: listing } = fees.sources;
 	const line = (name, rate, from, what) => `${name} ${ratePercent(rate)} %: ${from
 		? `${from.character}, ${what} ${from.at}${from.approx ? " (approximate: the order's current price stands in for its price at listing)" : ''}`
 		: 'the default'}`;
-	return 'The sales tax and listing fee this run\'s estimate charges: the newest paired sale and listing of the character who last sold at the destination, read from your ledger when Run was pressed. '
+	return 'The sales tax and listing fee this run\'s estimate charges: the newest paired sale and listing in the ledger of '
+		+ (fees.seller ? `the seller, ${fees.seller.name}` : 'the seller')
+		+ ' (the "seller" input; until you pick one, the character who last sold at the destination), read when Run was pressed. '
 		+ `${line('Sales tax', fees.salesTax, tax, 'sale paid')}. ${line('Listing fee', fees.listingFee, listing, 'listing paid')}. `
 		+ (fees.unavailable
 			? `The server could not be asked, so both are the defaults (${ratePercent(estimate.SALES_TAX_DEFAULT)} % tax, ${ratePercent(estimate.BROKER_FEE_DEFAULT)} % listing).`
-			: `A rate the ledger has no pair for in the last 90 days is the default (${ratePercent(estimate.SALES_TAX_DEFAULT)} % tax, ${ratePercent(estimate.BROKER_FEE_DEFAULT)} % listing).`);
+			: `A rate that ledger has no pair for at ${stationName} in the last ${FEE_RATES_WINDOW_DAYS} days is the default (${ratePercent(estimate.SALES_TAX_DEFAULT)} % tax, ${ratePercent(estimate.BROKER_FEE_DEFAULT)} % listing).`);
 };
 
 // Asks the server for the rates at a destination station. Resolves the answer, or null when it cannot be had (the
@@ -731,6 +756,8 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 	const globalFactorInput = $('#globalFactor');
 	const daysToClearInput = $('#daysToClear');
 	const minRoiInput = $('#minRoi');
+	const sellerLabel = $('#sellerLabel');
+	const sellerSel = $('#seller');
 	const showFilteredChk = $('#showFiltered');
 	const searchInput = $('#search');
 	const searchNote = $('#searchNote');
@@ -1614,6 +1641,37 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 		else progressElem.removeAttribute('title');
 	};
 
+	//--- seller (whose ledger the fee rates come from)
+	// The "seller" input is filled from GET /api/fee-rates (it names every linked character), so the page learns the
+	// characters from that answer and asks nothing else. It is read when Run is pressed, like days to clear and min
+	// ROI; the owner's choice is kept per destination station, and until there is one the answer's suggested seller
+	// (the character who last sold at the destination) stands, else the first listed. With fewer than two sellers
+	// there is nothing to choose and the input is hidden (the character column's rule on the results pages).
+	const sellerKey = (stationName) => `sellerId:${STATIONS[stationName].stationId}`;
+	// Fills the input from `answer` (null: the server could not be asked) for the destination `stationName` and answers
+	// the id it now shows, null when it lists none.
+	const fillSellers = (answer, stationName) => {
+		const sellers = answer && Array.isArray(answer.sellers) ? answer.sellers.filter(seller => seller && Number.isSafeInteger(seller.characterId)) : [];
+		sellerSel.textContent = '';
+		for (const seller of sellers) sellerSel.add(new Option(sellerName(seller), String(seller.characterId)));
+		const stored = lsGet(sellerKey(stationName), null);
+		const picked = sellers.find(seller => seller.characterId === stored) || sellers.find(seller => seller.characterId === answer.suggestedId) || sellers[0] || null;
+		if (picked) sellerSel.value = String(picked.characterId);
+		sellerLabel.hidden = sellers.length < 2;
+		return picked ? picked.characterId : null;
+	};
+	// the page load and a change of destination: no Run is waiting on it, so a failed request says nothing
+	const quietLog = { warn: () => {} };
+	const loadSellers = async () => {
+		const stationName = endSel.value;
+		const answer = await fetchFeeRates({ stationId: STATIONS[stationName].stationId, log: quietLog });
+		if (endSel.value === stationName) fillSellers(answer, stationName); // the destination may have changed meanwhile
+	};
+	sellerSel.addEventListener('change', () => {
+		const id = Number(sellerSel.value);
+		if (Number.isSafeInteger(id)) lsSet(sellerKey(endSel.value), id);
+	});
+
 	//--- run / stop
 	const setRunning = (running) => {
 		runBtn.disabled = running;
@@ -1630,13 +1688,15 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 		currentRun = { controller };
 		setRunning(true);
 		// The sales tax and listing fee are a Run-time input like days to clear and min ROI: read once, here, from
-		// the destination's ledger (the defaults when it cannot be had; the header says so).
-		const fees = feesFromAnswer(await fetchFeeRates({ stationId: STATIONS[endSel.value].stationId, signal: controller.signal }));
+		// the ledger of the seller the "seller" input names (the defaults when it cannot be had; the header says so).
+		// The same answer refills the input, so a character linked since the page loaded is in it.
+		const answer = await fetchFeeRates({ stationId: STATIONS[endSel.value].stationId, signal: controller.signal });
 		if (controller.signal.aborted) { // Stop pressed while waiting: nothing of the run has started
 			currentRun = null;
 			setRunning(false);
 			return;
 		}
+		const fees = feesFromAnswer(answer, fillSellers(answer, endSel.value));
 		loadRouteState();
 		clearRows();
 		rowBuffer = [];
@@ -1648,8 +1708,8 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 		reportGeneratedAt = typeof moment === 'function' ? moment().format('MMM. Do, h:mm a') : new Date().toLocaleString();
 		reportGeneratedAtIso = new Date().toISOString();
 		const horizon = `${runDaysToComplete} day${runDaysToComplete === 1 ? '' : 's'} to clear`;
-		headerElem.innerHTML = `${esc(startSel.value)} &rarr; ${esc(endSel.value)} <span class="dim">&middot;</span> ${horizon} <span class="dim">&middot;</span> min ROI ${runMinRoi}x <span class="dim">&middot;</span> ${esc(feesText(runFees))} <span class="dim">&middot; ${reportGeneratedAt}</span>`;
-		headerElem.title = feesTitle(runFees);
+		headerElem.innerHTML = `${esc(startSel.value)} &rarr; ${esc(endSel.value)} <span class="dim">&middot;</span> ${horizon} <span class="dim">&middot;</span> min ROI ${runMinRoi}x <span class="dim">&middot;</span> ${esc(feesText(runFees, endSel.value))} <span class="dim">&middot; ${reportGeneratedAt}</span>`;
+		headerElem.title = feesTitle(runFees, endSel.value);
 		render();
 		scheduleSearchLookup(); // a standing search keeps finding its item in the new table
 
@@ -1710,6 +1770,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 		runFees = DEFAULT_FEES;
 		render();
 		scheduleSearchLookup();
+		loadSellers(); // the seller input follows the destination
 	};
 	startSel.addEventListener('change', () => onRouteChange(startSel));
 	endSel.addEventListener('change', () => onRouteChange(endSel));
@@ -1796,6 +1857,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 			reportGeneratedAt: reportGeneratedAtIso,
 			route: { start: startSel.value, end: endSel.value, startStationId: start.stationId, endStationId: end.stationId, startRegionId: start.regionId, endRegionId: end.regionId },
 			horizonDays: runDaysToComplete,
+			sellerId: runFees.seller ? runFees.seller.characterId : null,
 			config: { SELL_TAX: runFees.salesTax + runFees.listingFee, SALES_TAX: runFees.salesTax, BROKER_FEE: runFees.listingFee, HAULING_REWARD_FRACTION, MIN_ROI: runMinRoi },
 			rows: copiedRows().map(r => ({
 				typeId: r.typeId, name: r.name, m3: r.m3, qty: orderQty(r), factor: r.factor, base: r.base, report: r.report, context: r.context, soldBefore: r.soldBefore,
@@ -1986,6 +2048,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 	setRunning(false);
 	buildFilterRow();
 	render();
+	loadSellers();
 	if (autoRunChk.checked) run();
 
 	// Env notice (docs/order-monitor-plan.md, UI 2): a reminder while EFLIP_DATA_DIR or ESI_USER_AGENT

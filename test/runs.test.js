@@ -96,8 +96,8 @@ const copiedRow = (typeId, qty, over = {}) => {
 	};
 };
 // allRows: every row of the table (the page's predictions); left out, the copied rows
-const makeBody = ({ rows = [copiedRow(34, 100), copiedRow(35, 40)], allRows, copiedAt = T1, reportGeneratedAt = G1, route = ROUTE } = {}) =>
-	exportPersist.withId(exportPersist.buildRun({ copiedAt, reportGeneratedAt, route, horizonDays: 5, config: CONFIG, rows, allRows }));
+const makeBody = ({ rows = [copiedRow(34, 100), copiedRow(35, 40)], allRows, copiedAt = T1, reportGeneratedAt = G1, route = ROUTE, sellerId } = {}) =>
+	exportPersist.withId(exportPersist.buildRun({ copiedAt, reportGeneratedAt, route, horizonDays: 5, sellerId, config: CONFIG, rows, allRows }));
 
 // ---- public/export-persist.js
 
@@ -168,7 +168,7 @@ test('buildRun: the run as saved, rows of quantity 0 left out, totals summed fro
 	const run = exportPersist.buildRun({ copiedAt: T1, reportGeneratedAt: G1, route: { ...ROUTE, extra: 1 }, horizonDays: 5, config: { ...CONFIG, other: 2 }, rows });
 	assert.equal(JSON.stringify(rows), frozen, 'inputs are not modified');
 
-	assert.deepEqual(Object.keys(run), ['copiedAt', 'reportGeneratedAt', 'route', 'horizonDays', 'config', 'rows', 'totals', 'predictions', 'context']);
+	assert.deepEqual(Object.keys(run), ['copiedAt', 'reportGeneratedAt', 'route', 'horizonDays', 'sellerId', 'config', 'rows', 'totals', 'predictions', 'context']);
 	assert.deepEqual(run.route, ROUTE);
 	assert.deepEqual(run.config, CONFIG);
 	assert.deepEqual(run.rows.map(r => r.typeId), [34, 35]);
@@ -377,7 +377,7 @@ test('the saved file: exact shape, the context of every copied row, private mode
 	await app.post('/api/runs', body);
 	const saved = app.read(body.id);
 
-	assert.deepEqual(Object.keys(saved), ['id', 'copiedAt', 'reportGeneratedAt', 'route', 'horizonDays', 'config', 'rows', 'totals', 'predictions', 'lastCopiedAt', 'copyCount', 'context']);
+	assert.deepEqual(Object.keys(saved), ['id', 'copiedAt', 'reportGeneratedAt', 'route', 'horizonDays', 'sellerId', 'config', 'rows', 'totals', 'predictions', 'lastCopiedAt', 'copyCount', 'context']);
 	assert.equal(saved.id, body.id);
 	assert.equal(saved.copiedAt, T1);
 	assert.equal(saved.reportGeneratedAt, G1);
@@ -589,14 +589,14 @@ test('predictions: the page\'s run keeps every row of the table, copied or not, 
 	// GET leaves them out unless asked: they are the bulk of a run once the context is gone, and no page reads them
 	const plain = (await app.get('/api/runs')).json[0];
 	assert.equal('predictions' in plain, false);
-	assert.deepEqual(Object.keys(plain), ['id', 'copiedAt', 'reportGeneratedAt', 'route', 'horizonDays', 'config', 'rows', 'totals', 'lastCopiedAt', 'copyCount']);
+	assert.deepEqual(Object.keys(plain), ['id', 'copiedAt', 'reportGeneratedAt', 'route', 'horizonDays', 'sellerId', 'config', 'rows', 'totals', 'lastCopiedAt', 'copyCount']);
 	assert.equal('predictions' in (await app.get('/api/runs?context=1')).json[0], false, 'the context is a separate ask');
 	assert.equal('predictions' in (await app.get('/api/runs?predictions=0')).json[0], false);
 	assert.equal('predictions' in (await app.get('/api/runs?predictions=true')).json[0], false, 'only 1 asks, as for the context');
 	const asked = (await app.get('/api/runs?predictions=1')).json[0];
 	assert.deepEqual(asked.predictions, body.predictions);
 	assert.equal('context' in asked, false, 'asking for the predictions does not bring the context');
-	assert.deepEqual(Object.keys(asked), ['id', 'copiedAt', 'reportGeneratedAt', 'route', 'horizonDays', 'config', 'rows', 'totals', 'predictions', 'lastCopiedAt', 'copyCount']);
+	assert.deepEqual(Object.keys(asked), ['id', 'copiedAt', 'reportGeneratedAt', 'route', 'horizonDays', 'sellerId', 'config', 'rows', 'totals', 'predictions', 'lastCopiedAt', 'copyCount']);
 	const both = (await app.get('/api/runs?context=1&predictions=1')).json[0];
 	assert.deepEqual([both.predictions, Object.keys(both.context).sort()], [body.predictions, ['34', '35']]);
 	// the store's own list takes the same two options
@@ -614,7 +614,7 @@ test('predictions: a run without them (an older page) still saves, and has none'
 	assert.equal(res.status, 201, res.text);
 	const saved = app.read(body.id);
 	assert.equal('predictions' in saved, false, 'absent, not an empty list: a table with no rows is not the same as an older page');
-	assert.deepEqual(Object.keys(saved), ['id', 'copiedAt', 'reportGeneratedAt', 'route', 'horizonDays', 'config', 'rows', 'totals', 'lastCopiedAt', 'copyCount', 'context']);
+	assert.deepEqual(Object.keys(saved), ['id', 'copiedAt', 'reportGeneratedAt', 'route', 'horizonDays', 'sellerId', 'config', 'rows', 'totals', 'lastCopiedAt', 'copyCount', 'context']);
 	assert.equal('predictions' in (await app.get('/api/runs?predictions=1')).json[0], false, 'asked for, still none');
 	// an empty list is a table with nothing in it, and is kept as that
 	const empty = await makeBody({ copiedAt: T2, reportGeneratedAt: G2 });
@@ -711,6 +711,59 @@ test('predictions: at most MAX_PREDICTIONS, and a run of that many fits RUNS_MAX
 	assert.ok(size < RUNS_MAX_BYTES * 0.75, `the saved file (${size} bytes) leaves room for rows and context under the size limit`);
 });
 
+// ---- the seller: whose ledger the run's fee rates came from (the export page's "seller" input)
+
+test('buildRun: sellerId sits beside horizonDays, a character id or null, and a caller that leaves it out saves null', async () => {
+	const rows = [copiedRow(34, 100)];
+	const build = (extra) => exportPersist.buildRun({ copiedAt: T1, reportGeneratedAt: G1, route: ROUTE, horizonDays: 5, config: CONFIG, rows, ...extra });
+	assert.equal(build({ sellerId: 90000002 }).sellerId, 90000002);
+	assert.deepEqual(Object.keys(build({ sellerId: 90000002 })).slice(2, 5), ['route', 'horizonDays', 'sellerId']);
+	assert.equal(build({}).sellerId, null, 'left out: null, as the page sends it with no server or no linked character');
+	assert.equal(build({ sellerId: null }).sellerId, null);
+	for (const odd of ['90000002', 0, -4, 2.5, NaN, Infinity, {}]) assert.equal(build({ sellerId: odd }).sellerId, null, String(odd));
+	// the seller is no part of the run's id: the same orders copied for another seller are the same run
+	assert.equal(await exportPersist.runId(build({ sellerId: 90000001 })), await exportPersist.runId(build({ sellerId: 90000002 })));
+});
+
+test('POST /api/runs saves the seller beside horizonDays and GET lists it; absent or null saves null', async (t) => {
+	const app = await startApp(t);
+	const named = await makeBody({ sellerId: 90000002 });
+	assert.equal(named.sellerId, 90000002);
+	assert.equal((await app.post('/api/runs', named)).status, 201);
+	assert.equal(app.read(named.id).sellerId, 90000002);
+	assert.equal((await app.get('/api/runs')).json[0].sellerId, 90000002, 'the list carries it');
+
+	// a page from before the input sends none: allowed, saved as null
+	const old = await makeBody({ rows: [copiedRow(34, 50)], copiedAt: T2, reportGeneratedAt: G2 });
+	delete old.sellerId;
+	assert.equal((await app.post('/api/runs', old)).status, 201);
+	assert.equal(app.read(old.id).sellerId, null);
+	// ...and null (no server to ask, no character linked) is what the page sends then
+	const none = await makeBody({ rows: [copiedRow(34, 60)], copiedAt: T2, reportGeneratedAt: G2, sellerId: null });
+	assert.equal(none.sellerId, null);
+	assert.equal((await app.post('/api/runs', none)).status, 201);
+	assert.equal(app.read(none.id).sellerId, null);
+	assert.deepEqual((await app.get('/api/runs')).json.map(r => [r.id, r.sellerId]).sort(), [[named.id, 90000002], [old.id, null], [none.id, null]].sort());
+});
+
+test('a run file saved before the seller input still lists and takes another copy', async (t) => {
+	const app = await startApp(t);
+	const body = await makeBody();
+	await app.post('/api/runs', body);
+	// the file as the server wrote it before: no sellerId
+	const file = path.join(app.runsDir, `${body.id}.json`);
+	const { sellerId, ...older } = JSON.parse(fs.readFileSync(file, 'utf8'));
+	fs.writeFileSync(file, JSON.stringify(older) + '\n');
+	const listed = (await app.get('/api/runs')).json;
+	assert.equal(listed.length, 1);
+	assert.equal('sellerId' in listed[0], false, 'listed as it was saved: the field is simply absent');
+	assert.equal(listed[0].horizonDays, 5);
+	// the same orders copied again bump the counters and leave the file's other fields alone
+	const again = await app.post('/api/runs', { ...body, copiedAt: T2 });
+	assert.deepEqual(again.json, { id: body.id, created: false, copyCount: 2, lastCopiedAt: T2 });
+	assert.equal('sellerId' in app.read(body.id), false);
+});
+
 // ---- validation
 
 const bodyCases = [
@@ -727,6 +780,11 @@ const bodyCases = [
 	['a region id of zero', b => { b.route.endRegionId = 0; }, /endRegionId/],
 	['horizonDays of 0', b => { b.horizonDays = 0; }, /horizonDays/],
 	['horizonDays of 2.5', b => { b.horizonDays = 2.5; }, /horizonDays/],
+	['sellerId as text', b => { b.sellerId = '90000002'; }, /sellerId/],
+	['sellerId of 0', b => { b.sellerId = 0; }, /sellerId/],
+	['sellerId of 2.5', b => { b.sellerId = 2.5; }, /sellerId/],
+	['sellerId that is not finite', b => { b.sellerId = 'Infinity'; }, /sellerId/],
+	['sellerId that is an object', b => { b.sellerId = {}; }, /sellerId/],
 	['a config key missing', b => { delete b.config.MIN_ROI; }, /config\.MIN_ROI/],
 	['a config value that is text', b => { b.config.SELL_TAX = '0.1'; }, /config\.SELL_TAX/],
 	['rows that are not an array', b => { b.rows = {}; }, /rows/],
@@ -903,7 +961,7 @@ test('GET /api/runs lists the runs most recently copied first, without the conte
 	assert.deepEqual(list.map(r => r.id), [b.id, a.id]);
 	assert.equal('context' in list[0], false);
 	assert.equal('predictions' in list[0], false, 'nor the predictions');
-	assert.deepEqual(Object.keys(list[0]), ['id', 'copiedAt', 'reportGeneratedAt', 'route', 'horizonDays', 'config', 'rows', 'totals', 'lastCopiedAt', 'copyCount']);
+	assert.deepEqual(Object.keys(list[0]), ['id', 'copiedAt', 'reportGeneratedAt', 'route', 'horizonDays', 'sellerId', 'config', 'rows', 'totals', 'lastCopiedAt', 'copyCount']);
 	assert.equal(list[1].copyCount, 1);
 
 	// copying the older run's orders again makes it the newest

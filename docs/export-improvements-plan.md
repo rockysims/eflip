@@ -519,26 +519,52 @@ Fixtures are small hand-written order/history arrays.
     price-path entry when that fee was charged for that very placement, else
     the order's current price with `approx: true`. No accounting rule changed.
     `lib/fee-rates.js` `feeRatesAt` runs `compute` for the last 90 days with
-    the station as destination and reads it for the character with the newest
-    sale at the station (to someone outside the pool, not a corporation's),
-    else for the pool as a whole; a side the ledger cannot give, or one older
-    than the window, is the default. `GET /api/fee-rates?stationId=` (behind
-    `requireConfigured`, so 503 before SSO is set up; the answer for a station
-    is kept for a minute) answers `{stationId, salesTax, listingFee}`, each
-    `{rate, source: 'ledger' | 'default', characterId, characterName, at}`
-    (`approx: true` too for a listing fee priced at the current price).
-    The page asks once when Run is pressed, beside days to clear and min ROI;
-    a failed request, a timeout (5 s) or any answer but 200 uses the defaults,
-    logs one console warning and says so in the header. Every row keeps the
-    run's `fees`, so a factor re-estimate, a live always-show refresh and a
-    search lookup charge the same rates; `reportConfig` passes `SELL_TAX =
-    salesTax + listingFee`. The report header reads `fees 3.75 % tax + 2.4 %
-    listing (Grant, paid 2026-11-27)`, or `fees 8 % tax + 2.4 % listing
-    (defaults: no ledger)` (`defaults: fee rates unavailable` when the server
-    could not be asked); its tooltip says which rows the rates are. The
-    revenue/item, ROI and order revenue helps and tooltips name the run's
-    rates, and the saved run's `config.SELL_TAX`, `SALES_TAX` and `BROKER_FEE`
-    are the run's rates (no schema change).
+    the station as destination, once per linked character and on that
+    character's ledger alone (amended 2026-11-30, see "By character" below);
+    a side that ledger cannot give, or one older than the window, is the
+    default. `GET /api/fee-rates?stationId=` (behind `requireConfigured`, so
+    503 before SSO is set up; the answer for a station is kept for a minute)
+    answers `{stationId, sellers: [{characterId, characterName, lastSoldAt,
+    salesTax, listingFee}], suggestedId}`, the two rates each `{rate, source:
+    'ledger' | 'default', characterId, characterName, at}` (`approx: true` too
+    for a listing fee priced at the current price). The page asks when it
+    loads and once when Run is pressed, beside days to clear and min ROI; a
+    failed request, a timeout (5 s) or any answer but 200 uses the defaults,
+    logs one console warning (at Run) and says so in the header. Every row
+    keeps the run's `fees`, so a factor re-estimate, a live always-show
+    refresh and a search lookup charge the same rates; `reportConfig` passes
+    `SELL_TAX = salesTax + listingFee`. The report header reads `fees 3.75 %
+    tax + 0.6 % listing (Grant Isk, tax paid 2026-11-27, listing paid
+    2026-11-28)`, or, when the picked seller's ledger has no pair, `fees 8 %
+    tax + 2.4 % listing (Ivan: defaults, no paired sale or listing at Amarr in
+    90 days)` (`defaults: no ledger` with no character linked, `defaults: fee
+    rates unavailable` when the server could not be asked); its tooltip says
+    which rows the rates are. The revenue/item, ROI and order revenue helps
+    and tooltips name the run's rates, and the saved run's `config.SELL_TAX`,
+    `SALES_TAX` and `BROKER_FEE` are the run's rates.
+    **By character** (amended 2026-11-30; `planning/2026-11-30-item-exchange-
+    seller-change`, M3; Rocky: "fee rates should be keyed by character (since
+    different characters can have different skills which can lead to different
+    fee rates I think)"; ruling `2026-11-30--layout--seller-is-a-run-input`).
+    The rates were the newest pair of the character who last sold at the
+    destination (else of the pool as a whole), so with two sellers the header
+    could switch between them from one run to the next. Now the route answers
+    every linked character's rates, each read from that character's own
+    ledger (never one character's tax with another's listing fee), sorted by
+    `lastSoldAt` (that character's newest sale at the destination in the
+    window, or null) newest first, then name, then id; `suggestedId` is the
+    last to sell at the destination, null when nobody did. The export page has
+    a "seller" Run input beside days to clear and min ROI, filled from that
+    answer when the page loads and again at Run (so the page learns the linked
+    characters from this answer and asks nothing else), hidden while fewer than
+    two sellers are listed, remembered per destination station (`localStorage`
+    `eflip.export.sellerId:<stationId>`), selecting the suggested seller (else
+    the first listed) until the owner picks one. A run reads the picked
+    seller's rates; the header names the seller. The saved run gains a
+    top-level `sellerId` beside `horizonDays` (a character id, or null when the
+    server could not be asked or no character is linked; absent in files saved
+    before, which still list); `config` is unchanged, its fields being the
+    numbers the estimate reads.
     **Relists are charged** (amended 2026-11-29, M2; Rocky: "Yes, charge
     relists", after the M1 review found that a relist costs the listing fee
     rate on the value still unsold, whatever the price change, and that

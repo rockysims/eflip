@@ -184,6 +184,10 @@
 	//   copiedAt, reportGeneratedAt: ISO strings (toISOString)
 	//   route: {start, end, startStationId, endStationId, startRegionId, endRegionId}
 	//   horizonDays, config: {SELL_TAX, SALES_TAX, BROKER_FEE, HAULING_REWARD_FRACTION, MIN_ROI}
+	//   sellerId: the character whose ledger the run's SALES_TAX and BROKER_FEE came from (the page's "seller" input),
+	//     a number, or null when there was none (the server could not be asked, or no character is linked); it sits
+	//     beside horizonDays rather than in `config` because CONFIG_FIELDS are numbers the estimate reads, and a
+	//     caller that leaves it out saves null
 	//   rows: the copied rows, {typeId, name, m3, qty, factor, base, report, context, orderCostMil,
 	//     orderRevenueMil, km3}; the page works out qty and the order figures (it owns those formulas).
 	//     base is the factor-1 estimate (the recommendation), report the estimate for the quantity (the
@@ -194,7 +198,7 @@
 	//     isAlwaysShow, base, report}; they become `predictions`, with no market context (that stays keyed by
 	//     the copied rows). Left out, the copied rows are the table's rows.
 	// Rows of quantity 0 are no order and are left out of `rows`; null when nothing is left to save.
-	const buildRun = ({ copiedAt, reportGeneratedAt, route, horizonDays, config, rows, allRows = rows }) => {
+	const buildRun = ({ copiedAt, reportGeneratedAt, route, horizonDays, sellerId = null, config, rows, allRows = rows }) => {
 		const kept = rows.filter(row => row.qty >= 1);
 		if (kept.length === 0) return null;
 		const cost = kept.reduce((sum, row) => sum + row.orderCostMil, 0);
@@ -206,6 +210,7 @@
 			reportGeneratedAt,
 			route: { start: route.start, end: route.end, ...Object.fromEntries(ROUTE_ID_FIELDS.map(key => [key, route[key]])) },
 			horizonDays,
+			sellerId: Number.isSafeInteger(sellerId) && sellerId >= 1 ? sellerId : null,
 			config: Object.fromEntries(CONFIG_FIELDS.map(key => [key, config[key]])),
 			rows: kept.map(row => {
 				const base = row.base || row.report;
