@@ -1,0 +1,8 @@
+# A type with no destination sellers is reported when the region bids and nothing sells below the start price
+
+- Situation: a type with sellers at the start station and none at the destination station never got a report, though the estimate can value it from the destination's history and it has no competition (no rivals to undercut). The station re-check counted these types and reported none.
+- Proposed: report them all.
+- Chosen: report those whose destination-region Fuzzwork aggregate, already fetched for triage, shows a buy order (someone in the region bids for the type) and no seller below the start price (no regional sell price, or one at least the start price: a type sold cheaper elsewhere in the region is no export); count the rest as skipped. The progress line reads "station re-check: +N margin, M no destination sellers (K reported)", its tooltip says which were reported and why, and the run's console line gives the reported and the skipped counts. The 2026-11-29 run had 3,336 such types, too many history requests to take blind. A reported type is an ordinary row; its revenue/item tooltip says there was no destination listing and the sell price is the recent sell-side trade average. The Fuzzwork figures decide triage only and are never shown. The type list is also de-duplicated before triage, so the triage count and the summary agree (ESI listed one id twice).
+- Why: the owner accepted the plan's default of reporting them (every default of the export filtering strategy accepted, 2026-11-29); the gate is the agent's reading of the plan's "if the count runs into the thousands", and the threshold and the gate are the owner's to move once the reported count and the rows it yields are seen.
+- Pattern: none
+- Status: ruling

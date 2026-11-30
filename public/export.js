@@ -420,7 +420,7 @@ const cheapestSellPrice = (orders) => {
 // the cheapest listing of a region can sit in another system), from the two station books alone:
 //   'noSrcSellers'  nothing to buy at the start station: still rejected
 //   'noDestSellers' something to buy, nobody selling it at the end station: a candidate (the estimate values it from
-//                   history); counted for now, not reported
+//                   history); reported when noDestSellersGate says so, else counted and skipped
 //   'stationMargin' the cheapest end-station listing is at least min ROI times the cheapest start-station one: reported
 //   'stationSlim'   under that margin (or below the cost): still rejected
 const recheckVerdict = ({ srcOrders, destOrders, minRoi }) => {
@@ -431,17 +431,25 @@ const recheckVerdict = ({ srcOrders, destOrders, minRoi }) => {
 	return destBest >= srcBest * minRoi ? 'stationMargin' : 'stationSlim';
 };
 
+// The gate on a 'noDestSellers' candidate, from what Fuzzwork's two regional aggregates said of the type during triage
+// (seen: {srcSellMin, destSellMin, destBuyOrderCount}, numbers, 0 for nothing): it is reported when someone in the end
+// region bids for it (a buy order exists) and no regional seller undercuts the start price (a type sold cheaper
+// elsewhere in the region is no export). The estimate values such a type from history, so each report costs a history
+// request; thousands of candidates are too many to take blind. These figures decide triage and are never shown.
+const noDestSellersGate = (seen) => !!seen && seen.destBuyOrderCount > 0 && (seen.destSellMin === 0 || seen.destSellMin >= seen.srcSellMin);
+
 const countText = (n) => n.toLocaleString('en-US');
 
 // The run's one console line on triage, e.g. "triage: 9,812 types; fuzz rejects: no src price 1,204, no dest price
 // 2,310, negative 3,101, slim 2,420; passed 777; station re-check: +41 margin, 19 slim, 18 no source sellers, 2,310
-// no destination sellers". `types` counts the types Fuzzwork decided on (always-show types skip triage), `of` is how
-// many the run had when it stopped early; `passed` is Fuzzwork's passes, not the re-check's.
+// no destination sellers (812 reported, 1,498 skipped by the gate)". `types` counts the types Fuzzwork decided on
+// (always-show types skip triage), `of` is how many the run had when it stopped early; `passed` is Fuzzwork's passes,
+// not the re-check's.
 const triageSummary = ({ types, of, fuzzRejects, passed, recheck }) => {
 	const r = fuzzRejects;
 	const typesText = types < of ? `${countText(types)} of ${countText(of)} types` : `${countText(types)} types`;
 	const recheckText = recheck.done
-		? `+${countText(recheck.stationMargin)} margin, ${countText(recheck.stationSlim)} slim, ${countText(recheck.noSrcSellers)} no source sellers, ${countText(recheck.noDestSellers)} no destination sellers`
+		? `+${countText(recheck.stationMargin)} margin, ${countText(recheck.stationSlim)} slim, ${countText(recheck.noSrcSellers)} no source sellers, ${countText(recheck.noDestSellers)} no destination sellers (${countText(recheck.noDestSellersReported)} reported, ${countText(recheck.noDestSellersSkipped)} skipped by the gate)`
 		: 'not finished';
 	return `triage: ${typesText}; fuzz rejects: no src price ${countText(r.noSrcPrice)}, no dest price ${countText(r.noDestPrice)}, negative ${countText(r.negativeSpread)}, slim ${countText(r.slimMargin)}; passed ${countText(passed)}; station re-check: ${recheckText}`;
 };
@@ -455,7 +463,8 @@ const triageSummary = ({ types, of, fuzzRejects, passed, recheck }) => {
 // triage are both done, the types Fuzzwork rejected for a missing destination price, a negative spread or a slim
 // margin are re-tested with the stations' own sell orders (in memory, no request): a spread that clears minRoi gets a
 // report like any other. Types with no Fuzzwork source price stay rejected. A type with source sellers and no
-// destination sellers is only counted (progress.recheck.noDestSellers).
+// destination sellers is counted (progress.recheck.noDestSellers) and reported when noDestSellersGate passes it on
+// what Fuzzwork's aggregates said during triage; the rest are counted as skipped.
 // fees: the run's sales tax and listing fee, read by the caller (fetchFeeRates, feesFromAnswer); every row's estimate charges them.
 const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new Set(), isAlwaysShow = (id) => alwaysShowIds.has(id), daysToComplete = DEFAULT_DAYS_TO_COMPLETE, minRoi = DEFAULT_MIN_ROI, fees = DEFAULT_FEES, signal, onRow = () => {}, onProgress = () => {}, onBooks = () => {} }) => {
 	const start = STATIONS[startStationKey];
@@ -474,12 +483,16 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 		noReport: 0,
 		// Fuzzwork's rejects by reason, and what the station re-check made of them (done: it has run)
 		fuzzRejects: { noSrcPrice: 0, noDestPrice: 0, negativeSpread: 0, slimMargin: 0 },
-		recheck: { stationMargin: 0, stationSlim: 0, noSrcSellers: 0, noDestSellers: 0, done: false },
+		recheck: { stationMargin: 0, stationSlim: 0, noSrcSellers: 0, noDestSellers: 0, noDestSellersReported: 0, noDestSellersSkipped: 0, done: false },
 		books: { done: 0, total: null, loaded: false },
 		phase: 'typeIds'
 	};
 	// The types Fuzzwork rejected, by reason, kept for the station re-check; `fuzzPassed` counts the types it passed.
 	const fuzzRejects = { noSrcPrice: new Set(), noDestPrice: new Set(), negativeSpread: new Set(), slimMargin: new Set() };
+	// What Fuzzwork's aggregates said of each type the re-check sees (rejected for no destination price, a negative spread
+	// or a slim margin), numbers with 0 for nothing: {srcSellMin, destSellMin, destBuyOrderCount}. The re-check's gate on
+	// noDestSellers candidates reads it; it decides triage and is never shown.
+	const fuzzSeen = new Map();
 	let fuzzPassed = 0;
 	let triageTypes = 0; // the types the run sent to triage (not the always-show ones)
 	const emit = () => onProgress({
@@ -509,7 +522,9 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 			return books;
 		});
 		booksPromise.catch(() => {}); // surfaced where awaited
-		const typeIds = (await util.getTypeIds(end.regionId)).slice();
+		// one entry per type: ESI's list can name an id twice (16,925 entries for 16,924 types on 2026-11-29), which would
+		// leave the triage count and the summary a type apart
+		const typeIds = [...new Set(await util.getTypeIds(end.regionId))];
 
 		const alwaysShowIdSet = new Set(alwaysShowIds);
 		for (const typeId of alwaysShowIdSet) {
@@ -589,6 +604,12 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 				if (verdict === 'stationMargin') {
 					if (!startReport(typeId)) continue;
 					progress.triagePassed++;
+				} else if (verdict === 'noDestSellers') {
+					if (noDestSellersGate(fuzzSeen.get(typeId))) {
+						if (!startReport(typeId)) continue;
+						progress.triagePassed++;
+						recheck.noDestSellersReported++;
+					} else recheck.noDestSellersSkipped++;
 				}
 				recheck[verdict]++;
 			}
@@ -608,7 +629,9 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 		const triageIds = typeIds.filter(id => !alwaysShowIdSet.has(id));
 		for (let i = 0; i < triageIds.length; i += 25) chunks.push(triageIds.slice(i, i + 25));
 		triageTypes = triageIds.length;
-		const reject = (reason, typeId) => {
+		// `seen` (the aggregates' figures, see fuzzSeen) is kept for the reasons the re-check tests again
+		const reject = (reason, typeId, seen = null) => {
+			if (seen) fuzzSeen.set(typeId, seen);
 			fuzzRejects[reason].add(typeId);
 			progress.fuzzRejects[reason] = fuzzRejects[reason].size;
 		};
@@ -624,21 +647,23 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 					progress.triaged++;
 					const srcFuzzPrice = +(srcFuzzByTypeId?.[typeId]?.sell?.min ?? 0);
 					const destFuzzPrice = +(destFuzzByTypeId?.[typeId]?.sell?.min ?? 0);
+					const seen = { srcSellMin: srcFuzzPrice, destSellMin: destFuzzPrice, destBuyOrderCount: +(destFuzzByTypeId?.[typeId]?.buy?.orderCount ?? 0) };
 					if (!srcFuzzPrice || !destFuzzPrice) {
 						console.warn(`${typeId} fuzz no price (src: ${srcFuzzPrice}, dest: ${destFuzzPrice})`);
 						// no source price: nothing to buy, the re-check leaves it out; no destination price: it is re-tested
-						reject(srcFuzzPrice ? 'noDestPrice' : 'noSrcPrice', typeId);
+						if (srcFuzzPrice) reject('noDestPrice', typeId, seen);
+						else reject('noSrcPrice', typeId);
 						continue;
 					}
 					if (destFuzzPrice < srcFuzzPrice) {
 						console.log(`${typeId} fuzz negative spread (src: ${util.roundMils(srcFuzzPrice)}, dest: ${util.roundMils(destFuzzPrice)})`);
-						reject('negativeSpread', typeId);
+						reject('negativeSpread', typeId, seen);
 						continue;
 					}
 					if (destFuzzPrice < srcFuzzPrice * minRoi) {
 						// Fuzz margin too slim
 						console.log(`${typeId} fuzz margin too slim (${Math.round(100 * destFuzzPrice / srcFuzzPrice) / 100}x)`);
-						reject('slimMargin', typeId);
+						reject('slimMargin', typeId, seen);
 						continue;
 					}
 					console.log(`${typeId} fuzz margin ok (${Math.round(100 * destFuzzPrice / srcFuzzPrice) / 100}x)`);
@@ -960,7 +985,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 				+ (r.report.stockTrendPerDay === null ? '' : `; stock trend ${signed1(r.report.stockTrendPerDay)}/day`) },
 		{ key: 'activeSellers', label: 'active sellers', val: (r) => num(r.report.activeSellers), fmt: fmtNum,
 			help: 'destination sell orders at any price that were placed or changed within 24h of the newest one; empty when the station has no sell orders. Rivals weights these by price and recency',
-			tip: (r) => `${nf.format(r.report.destSellOrderCount)} sell orders at the station, cheapest ${mil(r.report.destBestSellPriceMil)}; ${r.report.activeSellers ?? 0} active; best buy order ${mil(r.report.destBestBuyPriceMil)}` },
+			tip: (r) => `${nf.format(r.report.destSellOrderCount)} sell orders at the station${r.report.destBestSellPriceMil === null ? '' : `, cheapest ${mil(r.report.destBestSellPriceMil)}`}; ${r.report.activeSellers ?? 0} active; best buy order ${r.report.destBestBuyPriceMil === null ? 'none' : mil(r.report.destBestBuyPriceMil)}` },
 		{ key: 'rivals', label: 'rivals', val: (r) => num(r.report.rivals), fmt: fmtRoi,
 			help: `expected number of sellers who will undercut you: every sell order at the station counts its chance = ${cfg.RIVAL_RECENCY_DECAY} per idle day since it was touched × 1 within ${pct(cfg.SUPPLY_BAND)} above the sell price, falling as 1/multiple² beyond that. Sets your share of demand, 1 ÷ (1 + rivals), and the expected relists (${REPRICES_TXT} a day per rival over the horizon). ${BLENDED_HELP}`,
 			tip: (r) => `${r.report.rivals} expected rivals among ${nf.format(r.report.destSellOrderCount)} sell orders (sell price ${mil(r.report.sellPriceMil)})`,
@@ -993,7 +1018,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 				const relists = hasRelists(r)
 					? ` − ${mil(rep.relistCostPerItemMil)} expected relists (${relistWorking(r)}${rep.revenuePerItemMil === 0 ? "; capped at the item's net" : ''})`
 					: '; no relists expected';
-				return `sell price ${mil(rep.sellPriceMil)} − ${feePct(r.fees.salesTax)} sales tax − ${feePct(r.fees.listingFee)} listing fee${relists}; cheapest listing ${mil(rep.destBestSellPriceMil)}`;
+				return `sell price ${mil(rep.sellPriceMil)} − ${feePct(r.fees.salesTax)} sales tax − ${feePct(r.fees.listingFee)} listing fee${relists}; ${rep.destBestSellPriceMil === null ? 'no destination listing, so the sell price is the recent sell-side trade average' : `cheapest listing ${mil(rep.destBestSellPriceMil)}`}`;
 			},
 			mark: (r) => rivalsMark(r) === null ? null : `rivals ${rivalsMark(r)}` },
 		{ key: 'orderCost', label: 'order cost', val: orderCost, fmt: fmtTotal,
@@ -1527,7 +1552,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 	const recheckTitle = (recheck) => 'Station re-check: Fuzzwork\'s regional prices rejected some types (no destination price, a negative spread or a slim margin), '
 		+ 'and a regional minimum can sit in another system, so once the order books were loaded those types were tested again with the stations\' own sell orders. '
 		+ `+${nf.format(recheck.stationMargin)} margin: the cheapest sell order at the end station is at least the min ROI times the cheapest at the start station, so the type got a report like any other (${nf.format(recheck.stationSlim)} others were under the margin, ${nf.format(recheck.noSrcSellers)} had nothing to buy at the start station). `
-		+ `${nf.format(recheck.noDestSellers)} no destination sellers: something to buy at the start station and nothing on sale at the end station; they are counted here and have no report yet.`;
+		+ `${nf.format(recheck.noDestSellers)} no destination sellers: something to buy at the start station and nothing on sale at the end station. ${nf.format(recheck.noDestSellersReported)} of them were reported, when the end region has a buy order for the type and no seller below the start price (Fuzzwork's figures; the estimate values them from the recent trades); the other ${nf.format(recheck.noDestSellersSkipped)} were skipped.`;
 	const showProgress = (p) => {
 		lastProgress = p;
 		const q = p.queue || {};
@@ -1539,8 +1564,8 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 			parts.push(`reports ${p.reportsDone}/${p.triagePassed} done`);
 			if (p.reportsFailed) parts.push(`${p.reportsFailed} failed`);
 			// once it has run: how many types the station books added to the reports, and how many have source sellers
-			// but no destination sellers (counted, not reported)
-			if (p.recheck && p.recheck.done) parts.push(`station re-check: +${nf.format(p.recheck.stationMargin)} margin, ${nf.format(p.recheck.noDestSellers)} no destination sellers`);
+			// but no destination sellers (and how many of those the gate let through to a report)
+			if (p.recheck && p.recheck.done) parts.push(`station re-check: +${nf.format(p.recheck.stationMargin)} margin, ${nf.format(p.recheck.noDestSellers)} no destination sellers (${nf.format(p.recheck.noDestSellersReported)} reported)`);
 		}
 		parts.push(`in flight ${q.inFlight ?? 0}`);
 		parts.push(`queued ${q.queued ?? 0}`);

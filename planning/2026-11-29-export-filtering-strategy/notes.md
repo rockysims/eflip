@@ -202,3 +202,27 @@ them on Fuzzwork's Domain aggregate (a buy order exists, no regional sell price 
 The 16,924 of 16,925 is one type id listed twice by ESI's type list; P3.2 de-duplicates it. The top
 rows after M2 read sensibly: White Noise Generation Battery 10M/day at ROI 2.5 (6 units: 2.18/day ×
 share 0.621 × 5), Corelum C-Type Thermal Energized Membrane 9.5M/day with no rivals and no relists.
+
+## P3.2 review and the gated run (Fable, 2026-11-29)
+
+Built by a sonnet agent, checked in a stub harness, reviewed and merged: the gate
+(`noDestSellersGate`: a Domain buy order exists and no regional seller sits below the Jita price),
+the de-duplicated type list, the counts in the progress line, its tooltip and the console summary,
+and a revenue/item tooltip that says "no destination listing, so the sell price is the recent
+sell-side trade average" for such a row. Added at review: the active sellers tooltip no longer
+reads "cheapest ?" and "best buy order ?" for a type without listings or bids.
+
+Second full Jita → Amarr run from this worktree (warm caches, 1 min 28 s): 16,938 types after the
+de-duplication, 7,727 reports (4,932 before P3.2), `station re-check: +376 margin, 3,336 no
+destination sellers (2,795 reported)`, 623 rows shown and 7,095 filtered (616 and 4,307 before).
+The gate is loose: 84 % of the candidates pass it, and nearly all of those are filtered by the
+estimate ("not profitable" or "nothing to buy"). What they yield: of the 97 rows the column filters
+leave visible, 6 have no Amarr sellers at all, 5 of them passing: Caldari Drone Specialization
+5.5M/day at ROI 3.23 (11 units, 93 % active days), Gistum C-Type Kinetic Shield Amplifier 4.8M/day
+at 6.25, Inherent Implants 'Squire' Power Grid Management EG-601 3.8M/day, Mjolnir Heavy Missile
+Blueprint 2.1M/day, Coreli C-Type Thermal Coating 1.4M/day: the zero-competition opportunities the
+plan was after, about 5 % of the visible list, for some 2,800 history requests on the first run of
+a day (cached 24 h after that). Rocky's call whether to tighten the gate (a buy order at the
+station rather than the region, or a minimum bid) or leave it. Side effect: the table now has
+more rows than the 6,000 saved predictions allow, so the filtered rows past the cap are not saved;
+the shown ones all are.

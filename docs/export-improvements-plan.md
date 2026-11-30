@@ -269,12 +269,19 @@ Fixtures are small hand-written order/history arrays.
    re-tests the last three in memory (no request): the cheapest sell order at the start station
    against the cheapest at the end station. A destination price of at least the start price times
    min ROI starts a report like any other; under it the type stays rejected; a type with start
-   sellers and no destination sellers is counted (`noDestSellers`) and not reported yet; a type with
-   no start sellers, or with no Fuzzwork source price, stays rejected. Fuzzwork stays the first pass
-   so rows stream in before the books have loaded; the station books are ESI data, so the principle
-   at the top holds. The progress line gains "station re-check: +N margin, M no destination
-   sellers" once it has run, and the run ends with one console line of the reject counts, the
-   re-check's and the candidate count.
+   sellers and no destination sellers is a candidate (`noDestSellers`; the estimate values it from
+   history, so it has no competition, but each report costs a history request, and the 2026-11-29
+   run found 3,336 of them) that is reported when Fuzzwork's aggregates, read during triage, show
+   a buy order for the type in the end region and no regional sell price below the start price
+   (`docs/ui-decisions/2026-11-29--status--no-destination-sellers-is-not-a-reject.md`), and
+   otherwise counted as skipped; a type with no start sellers, or with no Fuzzwork source price,
+   stays rejected. Fuzzwork stays the first pass so rows stream in before the books have loaded;
+   the station books are ESI data, so the principle at the top holds (the gate reads Fuzzwork to
+   decide which types are looked at and shows nothing of it). The progress line gains "station
+   re-check: +N margin, M no destination sellers (K reported)" once it has run, and the run ends
+   with one console line of the reject counts, the re-check's and the candidate count with how many
+   the gate reported and skipped. The type list is de-duplicated before triage (ESI's list can name
+   an id twice).
 2. Controls at the top: start station and end station dropdowns (Jita, Amarr,
    Dodixie, Rens, Stacmon; default Jita → Amarr), Run, Stop, global default
    factor, "show filtered" toggle, "Copy orders" button. Progress line:
