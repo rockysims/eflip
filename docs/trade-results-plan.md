@@ -331,34 +331,50 @@ destination station D), the runs, packaged m3 per type, the window, and the bonu
    batchId, runId, courierId, haulPerUnit, buyFeePerUnit}`.
    - Buying from sell orders carries no broker fee and no tax.
    - Fills of the user's own buy orders at S take that order's attributed `brokers_fee` (rule 5).
-   - A **batch** is a `finished` `item_exchange` contract whose issuer and assignee or acceptor are
-     both in L: the buyer handing the goods to the seller. Its items with `is_included: true` give
-     `{typeId, qty}` per type.
-   - Batches are taken in `date_issued` order. For each type, a batch consumes the **newest**
-     not-yet-batched lots of that type bought by L before its `date_issued`, newest first (any
-     location), splitting a lot if needed: the buyer bought them for this hand-off, and older
-     unbatched lots are something else. Consumed lots get its `batchId`. Units the lots cannot
-     cover are the batch's `unsourcedQty`: shown, flagged `unsourced`, and warned about (UI 2).
-   - No unit is counted twice: once a batch has taken units of a lot, no later batch can take them,
-     so two hand-offs issued back to back split the lots between them. If both contain the same
+   - A **hand-off** is a `finished` `item_exchange` contract whose issuer and assignee or acceptor
+     are both in L: one linked character handing goods to another. Its items with `is_included:
+     true` give `{typeId, qty}` per type. It is a **batch** for the units that are new stock, the
+     buyer handing the goods to the seller (decision 7), and a **change of seller** for the units
+     that already belong to a batch, one seller passing them to another (decision 22, 2026-11-30;
+     it replaces decision 21's "transfer"). **Custody** tells which: the character of L that holds
+     a batch's units of a type right now, kept per batch item as `holders` (`characterId → qty`),
+     which starts as the receiver of the batch's hand-off, unsourced units included.
+   - Hand-offs are taken in `date_issued` order. For each included type, a hand-off:
+     1. First moves the units its issuer **holds** from existing batches, newest batch first (by
+        `date_issued`, ties by contract id): FIFO sells the oldest units first, so the units still
+        in hand are the newest. This is the change of seller. The batch keeps its id, run, courier,
+        cost and dates; its item's `holders` move those units from the issuer to the receiver, so
+        a chain (the receiver hands on, or back) reads the same way.
+     2. Then takes the issuer's **own** not-yet-batched lots of that type bought before its
+        `date_issued`, newest first (any location), splitting a lot if needed: the issuer bought
+        them for this hand-off, and older unbatched lots are something else. Consumed lots get its
+        `batchId`; the units they cover are the hand-off's **batch part**, under its contract id.
+        Only the issuer's own lots qualify: a tightening of 2026-11-30, because the issuer is the
+        one physically holding what he contracts (until then a lot of any character of L did).
+     3. The rest is unsourced on the batch part: its `unsourcedQty`, shown, flagged `unsourced`,
+        and warned about (UI 2).
+   - One contract can be both: some units move from custody and the rest make a batch part (the
+     fact table's `batchId` names it). A contract that moved every unit makes no batch, and one
+     that moved none makes only a batch, so the usual Ivan → Grant hand-off, where Ivan hands over
+     what he bought, reads as before. A change of seller is never mapped to a run, never claimed
+     by a courier (a courier is a haul, rule 6) and never counted as a hand-off by the insights
+     pages; its batch part is a batch like any other.
+   - No unit is counted twice: once a hand-off has taken units of a lot, no later hand-off can
+     take them, and units a change of seller moved are no longer the issuer's to hand on. Two
+     hand-offs issued back to back therefore split the lots between them. If both contain the same
      type, newest-first may hand the first contract the later purchase; the totals are unchanged,
      only the split of cost between the two batches. Accepted (decision 10).
+   - Custody is a record for display and flags, never a cost input: FIFO stays pooled across L
+     (rule 3), so the new seller's sells draw the same lots as the old seller's would, and days on
+     market, hauler bonuses and the run's rows do not depend on who holds the units.
+   - Known limit: custody ignores sales. FIFO runs later and pooled, so "holds" means received and
+     not yet passed on, not unsold. A hand-off of more units than the issuer still has is
+     allocated from custody without a flag, and shows later as uncovered units on the receiver's
+     sells (rule 3).
    - Lots no batch consumes stay unbatched and show as a count, not as P&L exclusions.
-   - A **transfer** (decision 21, 2026-11-26) is a finished `item_exchange` contract between two
-     characters of L that moves units the issuer had itself received through an earlier batch,
-     the seller handing the last units of a batch to another seller. A contract is a transfer when
-     every included type has at least one lot batched to an earlier finished hand-off whose
-     receiver is this contract's issuer, and the issuer bought no not-yet-batched lot of any
-     included type before this `date_issued`; otherwise it is a batch as above (the issuer bought
-     for this hand-off). A transfer consumes no lot: the lots keep their batch, run, courier and
-     haul, FIFO is pooled anyway, and the receiver's sells at D draw from them as the issuer's
-     did. It is not a batch: couriers never claim it, no run maps to it, the insights pages count
-     no new hand-off, and no unit is `unsourced`. It is listed in the fact table as
-     `transfers: [{contractId, issuerId, receiverId, issuedAt, completedAt, items: [{typeId, qty,
-     fromBatchIds}], cost}]` and counted in the totals. Its `contract_price` is internal (rule 7)
-     and its own fees (the broker fee) add to the hand-off cost of the newest source batch among
-     its types, so they reach the transferred units' lots as haul the same way a hand-off's own
-     fees do (an approximation: the fee is 10,000 ISK a contract in the samples).
+   - An item exchange that crosses the edge of L is not a hand-off: a finished one from a
+     character of L to one outside it, or the reverse, adds a warning (rule 12) and changes no
+     accounting until that character is linked.
 3. **FIFO per type, pooled across L.** Order lots by `date`, then `transaction_id`. Each sell at D
    consumes the oldest units and records `{sellTxId, lotId, qty}`.
    - Lots that have arrived go first: carried by a `finished` courier (rule 6), through their
@@ -393,6 +409,12 @@ destination station D), the runs, packaged m3 per type, the window, and the bonu
 7. **Internal flows and hauler bonuses.** Ignore `player_donation` between L characters and the
    price of item-exchange contracts within L; their fees are haul cost on that batch's lots, split
    by m3 as in rule 6.
+   - On a change of seller (rule 2), the issuer's `contract_brokers_fee` (plus anything rolled in
+     from a deleted hand-off of the same issuer; a deleted hand-off's fee rolls into the issuer's
+     next finished hand-off, whichever kind it is) is added to the hand-off cost of the batches
+     the moved units came from, in proportion to the units from each, and to the contract's own
+     batch part the same way; from there it reaches the lots per m3 as any hand-off fee does. The
+     contract price stays internal.
    - A **bonus** is a `player_donation` from L to a character not in L whose `second_party_id` is
      the `acceptor_id` of one of L's courier contracts, dated from its `date_accepted` to
      `date_completed` + 48 h (the user pays within 24 h of completion; open-ended while in
@@ -433,13 +455,33 @@ destination station D), the runs, packaged m3 per type, the window, and the bonu
     - `lots`: rule 2's lots plus `soldQty`, `firstListedAt` (the first snapshot that saw the sell
       order) and `lastSoldAt`.
     - `relists`: per `order_id`, the price path across snapshots and the fee rows matched to it.
+    - `sellerChanges` (2026-11-30, decision 22): one row per finished hand-off that moved units
+      from custody (rule 2): `{contractId, issuerId, receiverId, issuedAt, completedAt, items:
+      [{typeId, qty, from: [{batchId, qty}]}], cost, batchId}`, where `cost` is the contract's own
+      fee (rule 7) and `batchId` is its own batch part, null when it moved every unit. The window
+      keeps those dated in it (completion, else issue) in "since" mode, and those that moved units
+      of the run's batches in run mode.
+    - Beside the fact table: each entry of `batches` carries `sellerChanges: [{contractId, toId,
+      at, items: [{typeId, qty}]}]`, oldest first, and each of its `items` carries `holders:
+      [{characterId, qty}]` (custody now, by character id); `totals` counts `sellerChanges` and
+      `sellerChangedUnits`; in `fees`, a hand-off's fee rows have `kind: 'sellerChange'` when it
+      moved units and made no batch part, else `'handoff'`, with `batchIds` (every batch the fee
+      was split over) beside `batchId` (the one with the most units, ties the newest).
+    - `warnings` gains `{kind: 'leftPool' | 'enteredPool', contractId, counterpartyId, date, price,
+      items, noItems}` for a finished item exchange that crosses the edge of L: from a linked
+      character to an unlinked acceptor (`leftPool`, the counterparty is the acceptor) or from an
+      unlinked issuer to a linked receiver (`enteredPool`, the counterparty is the issuer).
+      `items` lists its included units, empty with `noItems: true` when the item list was not
+      fetched. Warned, not counted: nothing in the accounting changes until that character is
+      linked.
 
 ## Comparison to the prediction
 
 1. **Persist runs** on "Copy orders" with `POST /api/runs`. This replaces `/file/`, which writes
    to the disposable cache without validation. Body:
    `{id, copiedAt, reportGeneratedAt (ISO), route: {start, end, startStationId, endStationId,
-   startRegionId, endRegionId}, horizonDays (runDaysToComplete), config: {SELL_TAX, SALES_TAX,
+   startRegionId, endRegionId}, horizonDays (runDaysToComplete), sellerId (the "seller" Run
+   input, 2026-11-30; null before it), config: {SELL_TAX, SALES_TAX,
    BROKER_FEE, HAULING_REWARD_FRACTION, MIN_ROI}, rows: [{typeId, name, m3, qty, factor,
    recommended (the factor-1 volume), recommendation (the factor-1 estimate: volume, floored,
    stopReason, horizonVolume and the prediction fields below; null in an older run), then the
@@ -924,7 +966,48 @@ Checked on the real ledger: the waterfall equals the totals strip to the cent. A
     of the types himself) keeps a seller who also buys on the batch path. Known limits, left for
     when a case appears: units received through a transfer cannot be transferred on again (the
     receiver has no batch of his own, so a chain reads as a batch); a transfer of more units than
-    the issuer received is not flagged; the fee lands on the newest source batch only.
+    the issuer received is not flagged; the fee lands on the newest source batch only. Decision 22
+    (2026-11-30) supersedes this mechanism (`transferOf`, `transfers`) with custody and closes
+    these limits.
+22. Change of seller (2026-11-30, `planning/2026-11-30-item-exchange-seller-change/`): an item
+    exchange between two linked characters moves units by custody (rule 2), so a seller passing a
+    batch's units to another seller is a change of seller, not a new batch. Rocky: "I'd like to be
+    able to do an Item Exchange contract from one character to another and have it properly
+    understood as a change of seller (not a new batch)". No such hand-off had happened yet; the
+    plan exists so the first one reads right when it does. Settled with him, by default except the
+    fee:
+    - Custody lives on the batch item (`holders`, character → units), starting as the receiver of
+      the batch's hand-off. A hand-off first moves the units its issuer holds from existing
+      batches, then takes the issuer's own not-yet-batched lots, and the rest is `unsourced`. One
+      contract can be both a change of seller and a batch.
+    - Newest batch first: when the issuer holds the type from several batches and hands over part,
+      the units come from the newest batch, because FIFO sells the oldest units first.
+    - FIFO stays pooled (rule 3 unchanged): a sale at the destination takes the oldest arrived
+      units whoever holds them. Totals are identical either way; only the split between two runs
+      of the same type can shift, which decision 10 accepts. Custody is for display and flags,
+      never a cost input; a lot carries no holder.
+    - Item exchanges that cross the edge of the linked pool, to or from a character that is not
+      linked, warn and nothing else (`leftPool`, `enteredPool`): the accounting cannot know whose
+      the units become until the character is linked.
+    - The contract's fee is split by units. Rocky: "the exchange contract's fee will be trivial so
+      no need to spend much effort assigning them properly though I do think hauling is a
+      reasonable place for them". It is haul (rule 7): the issuer's `contract_brokers_fee`, with
+      anything rolled in from a deleted hand-off, is added to the hand-off cost of each batch the
+      moved units came from in proportion to the units from it, and to the contract's own batch
+      part the same way. The contract price stays internal.
+    - A tightening comes with it: the batch part takes the issuer's own lots only, never another
+      linked character's, because the issuer is the one physically holding what he contracts.
+      Every fixture and the live ledger already satisfied it (Ivan issues, Ivan's lots).
+    - Known limit: custody ignores sales (rule 2). A hand-off of more units than the issuer still
+      has is allocated from custody without a flag and shows later as uncovered units on the
+      receiver's sells. A reconciliation after FIFO is possible if a case appears.
+    - Decision 21's six limits are closed: a chain (a receiver can hand on, or back); a seller who
+      also buys (custody first, then only his own lots); a hand-off of more units than the issuer
+      holds or bought (the excess is `unsourced` and warned, apart from the limit above); the fee on
+      one batch only (split by units); a hand-off to an unlinked character, invisible (the
+      pool-edge warnings); and pages that never named the new seller (the results page's batch
+      line names each change of seller and its totals count them).
+    - Couriers are unchanged: a courier contract is a haul, never a change of seller.
 
 ### Still open
 

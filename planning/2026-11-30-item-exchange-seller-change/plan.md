@@ -2,7 +2,7 @@
 kind: plan
 size: md
 depth: roadmap
-status: draft (awaiting Rocky's approval)
+status: approved (Rocky, 2026-11-30: "Approved, start M1")
 repo: eflip
 created: 2026-11-30
 adr: none

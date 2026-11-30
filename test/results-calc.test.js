@@ -517,7 +517,7 @@ test('fee rates: no destination station, no listing rate; the tax rate is still 
 	assert.equal(r.feeRates.salesTax.rate, 0.0375);
 });
 
-test('a broker fee refunded to the ISK by a GM transfer is void; the GM transfer itself is never profit', () => {
+test('a broker fee refunded to the ISK by a gm_cash_transfer is void; the GM refund itself is never profit', () => {
 	const build = () => {
 		const f = makeFixture();
 		f.buy(SELLER, { type: T1, qty: 10, price: 100, date: at('11-01T00:00:00') });
@@ -679,32 +679,49 @@ test('run mode broker fees: the type\'s fees from copiedAt to the run\'s sell-ou
 	approx(r2.remaining.qty, 3);
 });
 
-//--- transfers (rule 2, decision 21)
+//--- changes of seller and custody (rule 2, decision 22)
 
-// The buyer hands 10 units to the seller, a courier carries them, the seller sells 7 and hands the
-// last 3 to a second linked seller at the destination, who sells them. Options vary the case.
-const transferFixture = ({ transfer = true, olderBuyerLot = false, sellerBuys = false, exchangeType = T1, laterCourier = false } = {}) => {
+// The buyer hands `received` units to the seller, a courier carries them, the seller sells
+// `grantSells`, then hands `exchangeQty` units to a second linked seller at the destination, who
+// sells `maxSells`. Options add a second batch, the seller's own purchase, a deleted hand-off
+// before the exchange, a hop from the second seller back to the buyer, or a later courier.
+const sellerChangeFixture = ({
+	change = true, received = 10, grantSells = 7, olderBuyerLot = false, sellerBuys = 0, exchangeType = T1, exchangeQty = 3,
+	maxSells = 3, laterCourier = false, secondBatch = 0, deletedFirst = false, chain = false
+} = {}) => {
 	const f = makeFixture({ extraLinked: [SELLER_2] });
-	const runs = [f.run({ id: 'r1', copiedAt: at('11-02T00:00:00'), rows: [[T1, 10]] })];
-	// Bought before the hand-off, but the hand-off's 10 units are covered by the newer lot.
+	const runs = [f.run({ id: 'r1', copiedAt: at('11-02T00:00:00'), rows: [[T1, received]] })];
+	// Bought before the hand-off, but the hand-off's units are covered by the newer lot.
 	const older = olderBuyerLot ? f.buy(BUYER, { type: T1, qty: 5, price: 900000, date: at('11-01T09:00:00') }) : null;
-	const lot = f.buy(BUYER, { type: T1, qty: 10, price: 1000000, date: at('11-02T09:00:00') });
-	const handoff = f.handoff({ issued: at('11-02T10:00:00'), items: [[T1, 10]], price: 5000000, brokerFee: 10000 });
-	const courier = f.courier({ issued: at('11-02T10:30:00'), accepted: at('11-02T10:40:00'), completed: at('11-02T14:00:00'), volume: 10, reward: 100000, items: [[T1, 10]] });
-	f.sell(SELLER, { type: T1, qty: 7, price: 1500000, date: at('11-04T00:00:00'), rate: 0.0375 });
-	const own = sellerBuys ? f.buy(SELLER, { type: T1, qty: 3, price: 1200000, date: at('11-05T00:00:00'), loc: D }) : null;
-	const exchange = transfer
-		? f.handoff({ from: SELLER, to: SELLER_2, issued: at('11-06T00:00:00'), items: [[exchangeType, 3]], price: 1000000, brokerFee: 10000, loc: D })
+	const lot = f.buy(BUYER, { type: T1, qty: received, price: 1000000, date: at('11-02T09:00:00') });
+	const handoff = f.handoff({ issued: at('11-02T10:00:00'), items: [[T1, received]], price: 5000000, brokerFee: 10000 });
+	const courier = f.courier({ issued: at('11-02T10:30:00'), accepted: at('11-02T10:40:00'), completed: at('11-02T14:00:00'), volume: received, reward: 100000, items: [[T1, received]] });
+	const lot2 = secondBatch ? f.buy(BUYER, { type: T1, qty: secondBatch, price: 1100000, date: at('11-03T09:00:00') }) : null;
+	const handoff2 = secondBatch ? f.handoff({ issued: at('11-03T10:00:00'), items: [[T1, secondBatch]], price: 5000000, brokerFee: 10000 }) : null;
+	if (grantSells) f.sell(SELLER, { type: T1, qty: grantSells, price: 1500000, date: at('11-04T00:00:00'), rate: 0.0375 });
+	const own = sellerBuys ? f.buy(SELLER, { type: T1, qty: sellerBuys, price: 1200000, date: at('11-05T00:00:00'), loc: D }) : null;
+	const deleted = deletedFirst
+		? f.handoff({ from: SELLER, to: SELLER_2, issued: at('11-05T12:00:00'), status: 'deleted', items: [[exchangeType, exchangeQty]], brokerFee: 10000, loc: D })
+		: null;
+	const exchange = change
+		? f.handoff({ from: SELLER, to: SELLER_2, issued: at('11-06T00:00:00'), items: [[exchangeType, exchangeQty]], price: 1000000, brokerFee: 10000, loc: D })
 		: null;
 	const later = laterCourier
 		? f.courier({ issued: at('11-06T01:00:00'), accepted: at('11-06T01:10:00'), completed: at('11-06T05:00:00'), volume: 3, reward: 30000, items: [[T1, 3]] })
 		: null;
-	f.sell(SELLER_2, { type: T1, qty: 3, price: 1600000, date: at('11-07T00:00:00'), rate: 0.0375 });
-	return { f, runs, older, lot, handoff, courier, own, exchange, later };
+	const hop = chain
+		? f.handoff({ from: SELLER_2, to: BUYER, issued: at('11-07T00:00:00'), items: [[T1, 1]], price: 1000000, brokerFee: 10000, loc: D })
+		: null;
+	if (maxSells) f.sell(SELLER_2, { type: T1, qty: maxSells, price: 1600000, date: at('11-07T00:00:00'), rate: 0.0375 });
+	return { f, runs, older, lot, handoff, courier, lot2, handoff2, own, deleted, exchange, later, hop };
 };
 
-test('transfer: the seller hands the last units of a batch to a second seller; no new batch, no lot consumed, its broker fee is haul on the source batch', () => {
-	const x = transferFixture();
+const holdersOf = (r, batchId, typeId = T1) => r.batches.find(b => b.batchId === batchId).items.find(it => it.typeId === typeId).holders
+	.map(h => [h.characterId, h.qty]);
+const brokerRowsOf = (r, contractId) => r.facts.fees.filter(fee => fee.contractId === contractId && fee.refType === 'contract_brokers_fee');
+
+test('seller change: the seller hands 3 of 10 units to a second seller after selling 7; no new batch, no lot consumed, custody moves, its broker fee is haul on the source batch', () => {
+	const x = sellerChangeFixture();
 	const r = x.f.compute({ runs: x.runs });
 
 	assert.deepEqual(r.warnings.filter(w => w.kind === 'unsourced'), []);
@@ -712,14 +729,17 @@ test('transfer: the seller hands the last units of a batch to a second seller; n
 	assert.deepEqual(r.batches.map(b => b.batchId), [x.handoff.contract_id]);
 	assert.deepEqual(r.runs.map(run => [run.runId, run.batchIds]), [['r1', [x.handoff.contract_id]]]);
 	assert.deepEqual(r.couriers.map(k => [k.courierId, k.batchIds]), [[x.courier.contract_id, [x.handoff.contract_id]]]);
-	assert.equal(r.facts.transfers.length, 1);
-	assert.deepEqual(r.facts.transfers[0], {
+	assert.deepEqual(r.facts.sellerChanges, [{
 		contractId: x.exchange.contract_id, issuerId: SELLER, receiverId: SELLER_2,
 		issuedAt: at('11-06T00:00:00'), completedAt: at('11-06T00:01:00'),
-		items: [{ typeId: T1, qty: 3, fromBatchIds: [x.handoff.contract_id] }], cost: 10000
-	});
-	assert.equal(r.totals.transfers, 1);
-	assert.equal(r.totals.transferredUnits, 3);
+		items: [{ typeId: T1, qty: 3, from: [{ batchId: x.handoff.contract_id, qty: 3 }] }], cost: 10000, batchId: null
+	}]);
+	assert.equal(r.totals.sellerChanges, 1);
+	assert.equal(r.totals.sellerChangedUnits, 3);
+	// Custody: the seller keeps 7 (custody ignores sales), the second seller holds 3; the batch
+	// names the change, dated by completion.
+	assert.deepEqual(holdersOf(r, x.handoff.contract_id), [[SELLER, 7], [SELLER_2, 3]]);
+	assert.deepEqual(r.batches[0].sellerChanges, [{ contractId: x.exchange.contract_id, toId: SELLER_2, at: at('11-06T00:01:00'), items: [{ typeId: T1, qty: 3 }] }]);
 	// The second seller's sale draws from the buyer's lot, carried and hauled as before.
 	const lot = lotOf(r, x.lot.transaction_id);
 	assert.equal(lot.batchId, x.handoff.contract_id);
@@ -727,19 +747,20 @@ test('transfer: the seller hands the last units of a batch to a second seller; n
 	const second = r.facts.sells.filter(s => s.characterId === SELLER_2);
 	assert.deepEqual(second.map(s => [s.lotId, s.qty, s.batchId, s.courierId, s.unarrived]), [[lot.lotId, 3, x.handoff.contract_id, x.courier.contract_id, false]]);
 	assert.ok(second.every(s => s.haulShare > 0));
-	// Its price is internal on both sides; its broker fee is a transfer fee on the source batch.
+	approx(second[0].buyCost, 3 * 1000000);
+	// Its price is internal on both sides; its broker fee is a change-of-seller fee on the source batch.
 	const priceRows = r.facts.fees.filter(fee => fee.contractId === x.exchange.contract_id && fee.refType === 'contract_price');
 	assert.equal(priceRows.length, 2);
 	assert.ok(priceRows.every(fee => fee.kind === 'internal' && fee.counted === false));
-	const brokerRows = r.facts.fees.filter(fee => fee.contractId === x.exchange.contract_id && fee.refType === 'contract_brokers_fee');
-	assert.deepEqual(brokerRows.map(fee => [fee.kind, fee.batchId, fee.cost, fee.counted, fee.attributed]), [['transfer', x.handoff.contract_id, 10000, true, true]]);
+	assert.deepEqual(brokerRowsOf(r, x.exchange.contract_id).map(fee => [fee.kind, fee.batchId, fee.batchIds, fee.cost, fee.counted, fee.attributed]),
+		[['sellerChange', x.handoff.contract_id, [x.handoff.contract_id], 10000, true, true]]);
 	assert.equal(r.crossCheck.internal, 0);
 	approx(r.crossCheck.unattributed, 0);
 	// Haul per unit: both hand-off broker fees over the batch's 10 units, plus the courier (reward
 	// 100000 + broker 11000; the deposit came back) over the same 10 units.
 	assert.equal(r.batches[0].handoffCost, 20000);
 	approx(lot.haulPerUnit, 2000 + 11100);
-	const base = transferFixture({ transfer: false }).f.compute({ runs: x.runs });
+	const base = sellerChangeFixture({ change: false }).f.compute({ runs: x.runs });
 	approx(lot.haulPerUnit, lotOf(base, x.lot.transaction_id).haulPerUnit + 1000);
 	approx(r.totals.haulPaid, 10000 + 10000 + 111000);
 	// Realized: 7 sold at 1.5 M and 3 at 1.6 M, 3.75 % tax, no listing fees, the 10 units' landed cost.
@@ -747,18 +768,41 @@ test('transfer: the seller hands the last units of a batch to a second seller; n
 	approx(r.totals.realizedProfit, gross - gross * 0.0375 - 0 - 10 * (1000000 + 13100));
 	approx(r.totals.realizedProfit, r.types.reduce((acc, t) => acc + t.realizedProfit, 0));
 
-	// Window: dated by completion. A run counts the transfers that moved its batches, with their fees.
-	assert.equal(x.f.compute({ runs: x.runs, window: { since: at('11-07T00:00:00') } }).totals.transfers, 0);
+	// Window: dated by completion. A run counts the changes that moved its batches, with their fees,
+	// and its rows include the second seller's sale.
+	assert.equal(x.f.compute({ runs: x.runs, window: { since: at('11-07T00:00:00') } }).totals.sellerChanges, 0);
 	const rr = x.f.compute({ runs: x.runs, window: { runId: 'r1' } });
-	assert.equal(rr.totals.transfers, 1);
-	assert.ok(rr.facts.fees.some(fee => fee.kind === 'transfer' && fee.contractId === x.exchange.contract_id));
+	assert.equal(rr.totals.sellerChanges, 1);
+	assert.ok(rr.facts.fees.some(fee => fee.kind === 'sellerChange' && fee.contractId === x.exchange.contract_id));
 	approx(rr.totals.haulPaid, 10000 + 10000 + 111000);
+	assert.deepEqual(rr.facts.sells.filter(s => s.characterId === SELLER_2).map(s => s.qty), [3]);
 });
 
-test('transfer: an older never-handed-off lot of the buyer stays unbatched', () => {
-	const x = transferFixture({ olderBuyerLot: true });
+test('seller change: a chain; the second seller hands 1 of his 3 units on to the buyer a day later, from the same batch', () => {
+	const x = sellerChangeFixture({ chain: true, maxSells: 2 });
+	const r = x.f.compute({ runs: x.runs });
+	assert.deepEqual(r.batches.map(b => b.batchId), [x.handoff.contract_id]);
+	assert.deepEqual(r.facts.sellerChanges.map(sc => [sc.contractId, sc.issuerId, sc.receiverId, sc.items, sc.batchId]), [
+		[x.exchange.contract_id, SELLER, SELLER_2, [{ typeId: T1, qty: 3, from: [{ batchId: x.handoff.contract_id, qty: 3 }] }], null],
+		[x.hop.contract_id, SELLER_2, BUYER, [{ typeId: T1, qty: 1, from: [{ batchId: x.handoff.contract_id, qty: 1 }] }], null]
+	]);
+	assert.deepEqual(holdersOf(r, x.handoff.contract_id), [[BUYER, 1], [SELLER, 7], [SELLER_2, 2]]);
+	assert.deepEqual(r.batches[0].sellerChanges.map(s => [s.contractId, s.toId, s.at]), [
+		[x.exchange.contract_id, SELLER_2, at('11-06T00:01:00')],
+		[x.hop.contract_id, BUYER, at('11-07T00:01:00')]
+	]);
+	assert.equal(r.totals.unsourcedUnits, 0);
+	assert.deepEqual(r.warnings.filter(w => w.kind === 'unsourced'), []);
+	assert.equal(r.totals.sellerChanges, 2);
+	assert.equal(r.totals.sellerChangedUnits, 4);
+	assert.deepEqual(brokerRowsOf(r, x.hop.contract_id).map(fee => [fee.kind, fee.batchIds]), [['sellerChange', [x.handoff.contract_id]]]);
+	assert.equal(r.batches[0].handoffCost, 30000);
+});
+
+test('seller change: an older never-handed-off lot of the buyer stays unbatched', () => {
+	const x = sellerChangeFixture({ olderBuyerLot: true });
 	const r = x.f.compute();
-	assert.equal(r.facts.transfers.length, 1);
+	assert.equal(r.facts.sellerChanges.length, 1);
 	assert.equal(r.batches.length, 1);
 	assert.equal(lotOf(r, x.lot.transaction_id).batchId, x.handoff.contract_id);
 	const older = lotOf(r, x.older.transaction_id);
@@ -769,24 +813,208 @@ test('transfer: an older never-handed-off lot of the buyer stays unbatched', () 
 	assert.equal(r.totals.unbatchedLots, 1);
 });
 
-test('transfer: a seller who bought units of the type himself before the contract makes a batch, sourced from his purchase', () => {
-	const x = transferFixture({ sellerBuys: true });
+test('seller change: a seller who bought 2 of the type himself and hands 5 while holding 10 moves 5 from custody; his own lot stays unbatched', () => {
+	const x = sellerChangeFixture({ sellerBuys: 2, exchangeQty: 5 });
 	const r = x.f.compute();
-	assert.deepEqual(r.facts.transfers, []);
-	assert.equal(r.totals.transfers, 0);
-	const batch = r.batches.find(b => b.batchId === x.exchange.contract_id);
-	assert.deepEqual(batch.items.map(it => [it.typeId, it.qty, it.sourcedQty, it.unsourcedQty]), [[T1, 3, 3, 0]]);
-	assert.equal(lotOf(r, x.own.transaction_id).batchId, x.exchange.contract_id);
+	assert.deepEqual(r.batches.map(b => b.batchId), [x.handoff.contract_id], 'no batch');
+	assert.deepEqual(r.facts.sellerChanges.map(sc => [sc.items, sc.batchId]), [[[{ typeId: T1, qty: 5, from: [{ batchId: x.handoff.contract_id, qty: 5 }] }], null]]);
+	assert.deepEqual(holdersOf(r, x.handoff.contract_id), [[SELLER, 5], [SELLER_2, 5]]);
+	const own = lotOf(r, x.own.transaction_id);
+	assert.equal(own.batchId, null);
+	assert.equal(own.soldQty, 0);
 	assert.equal(lotOf(r, x.lot.transaction_id).batchId, x.handoff.contract_id);
-	const brokerRows = r.facts.fees.filter(fee => fee.contractId === x.exchange.contract_id && fee.refType === 'contract_brokers_fee');
-	assert.deepEqual(brokerRows.map(fee => [fee.kind, fee.batchId]), [['handoff', x.exchange.contract_id]]);
+	assert.deepEqual(brokerRowsOf(r, x.exchange.contract_id).map(fee => [fee.kind, fee.batchId]), [['sellerChange', x.handoff.contract_id]]);
+	assert.equal(r.totals.unbatchedLots, 1);
+	assert.equal(r.totals.unsourcedUnits, 0);
 });
 
-test('transfer: a contract of a type the seller never received nor bought is still a batch with unsourced units', () => {
-	const x = transferFixture({ exchangeType: T2 });
+test('seller change and batch in one contract: the seller holds 3 and hands 5, having bought 2 himself; 3 move, 2 make a batch under the same contract id', () => {
+	const x = sellerChangeFixture({ received: 3, grantSells: 0, sellerBuys: 2, exchangeQty: 5 });
+	const r = x.f.compute({ runs: x.runs });
+	assert.deepEqual(r.facts.sellerChanges.map(sc => [sc.contractId, sc.items, sc.batchId]), [
+		[x.exchange.contract_id, [{ typeId: T1, qty: 3, from: [{ batchId: x.handoff.contract_id, qty: 3 }] }], x.exchange.contract_id]
+	]);
+	assert.deepEqual(r.batches.map(b => b.batchId), [x.handoff.contract_id, x.exchange.contract_id]);
+	const part = r.batches.find(b => b.batchId === x.exchange.contract_id);
+	assert.deepEqual([part.issuerId, part.receiverId], [SELLER, SELLER_2]);
+	assert.deepEqual(part.items.map(it => [it.typeId, it.qty, it.sourcedQty, it.unsourcedQty]), [[T1, 2, 2, 0]]);
+	assert.deepEqual(holdersOf(r, x.exchange.contract_id), [[SELLER_2, 2]]);
+	assert.deepEqual(holdersOf(r, x.handoff.contract_id), [[SELLER_2, 3]], 'a holder left with none is dropped');
+	assert.deepEqual(r.batches.find(b => b.batchId === x.handoff.contract_id).sellerChanges.map(s => [s.contractId, s.items]), [[x.exchange.contract_id, [{ typeId: T1, qty: 3 }]]]);
+	assert.deepEqual(part.sellerChanges, []);
+	assert.equal(lotOf(r, x.own.transaction_id).batchId, x.exchange.contract_id);
+	assert.equal(lotOf(r, x.lot.transaction_id).batchId, x.handoff.contract_id);
+	assert.equal(r.totals.unsourcedUnits, 0);
+	// No courier follows: the earlier courier claims only the first batch, the batch part stays unclaimed.
+	assert.deepEqual(r.couriers.map(k => [k.courierId, k.batchIds]), [[x.courier.contract_id, [x.handoff.contract_id]]]);
+	assert.equal(part.courierId, null);
+	assert.equal(lotOf(r, x.own.transaction_id).courierId, null);
+	// The fee splits 3:2 by units; the row names both batches, the one with the most units first.
+	assert.deepEqual(brokerRowsOf(r, x.exchange.contract_id).map(fee => [fee.kind, fee.batchId, fee.batchIds]),
+		[['handoff', x.handoff.contract_id, [x.exchange.contract_id, x.handoff.contract_id]]]);
+	approx(r.batches.find(b => b.batchId === x.handoff.contract_id).handoffCost, 10000 + 6000);
+	approx(part.handoffCost, 4000);
+	approx(lotOf(r, x.own.transaction_id).haulPerUnit, 2000);
+});
+
+test('seller change and batch in one contract: the seller holds 3 and hands 5 with no lot of his own; 2 are unsourced on the batch part and warned about', () => {
+	const x = sellerChangeFixture({ received: 3, grantSells: 0, exchangeQty: 5 });
 	const r = x.f.compute();
-	assert.deepEqual(r.facts.transfers, []);
-	assert.equal(r.totals.transfers, 0);
+	assert.deepEqual(r.facts.sellerChanges.map(sc => [sc.items, sc.batchId]), [[[{ typeId: T1, qty: 3, from: [{ batchId: x.handoff.contract_id, qty: 3 }] }], x.exchange.contract_id]]);
+	const part = r.batches.find(b => b.batchId === x.exchange.contract_id);
+	assert.deepEqual(part.items.map(it => [it.typeId, it.qty, it.sourcedQty, it.unsourcedQty]), [[T1, 2, 0, 2]]);
+	assert.deepEqual(holdersOf(r, x.exchange.contract_id), [[SELLER_2, 2]], 'the receiver holds the unsourced units too');
+	assert.deepEqual(r.warnings.filter(w => w.kind === 'unsourced').map(w => [w.batchId, w.typeId, w.qty]), [[x.exchange.contract_id, T1, 2]]);
+	assert.equal(r.totals.unsourcedUnits, 2);
+	assert.ok(typeRow(r, T1).flags.includes('unsourced'));
+	assert.deepEqual(brokerRowsOf(r, x.exchange.contract_id).map(fee => [fee.kind, fee.batchId]), [['handoff', x.handoff.contract_id]]);
+});
+
+test('seller change from two batches: the newer batch first; the fee splits by units over both', () => {
+	const x = sellerChangeFixture({ secondBatch: 4, exchangeQty: 6 });
+	const r = x.f.compute();
+	const older = x.handoff.contract_id;
+	const newer = x.handoff2.contract_id;
+	assert.deepEqual(r.batches.map(b => b.batchId), [older, newer]);
+	assert.deepEqual(r.facts.sellerChanges.map(sc => [sc.items, sc.batchId]), [[[{ typeId: T1, qty: 6, from: [{ batchId: newer, qty: 4 }, { batchId: older, qty: 2 }] }], null]]);
+	assert.deepEqual(holdersOf(r, older), [[SELLER, 8], [SELLER_2, 2]]);
+	assert.deepEqual(holdersOf(r, newer), [[SELLER_2, 4]]);
+	assert.deepEqual(r.batches.map(b => b.sellerChanges.map(s => [s.contractId, s.items])), [
+		[[x.exchange.contract_id, [{ typeId: T1, qty: 2 }]]],
+		[[x.exchange.contract_id, [{ typeId: T1, qty: 4 }]]]
+	]);
+	approx(r.batches.find(b => b.batchId === older).handoffCost, 10000 + 10000 * 2 / 6);
+	approx(r.batches.find(b => b.batchId === newer).handoffCost, 10000 + 10000 * 4 / 6);
+	approx(r.batches.reduce((acc, b) => acc + b.handoffCost, 0), 30000);
+	approx(lotOf(r, x.lot2.transaction_id).haulPerUnit, (10000 + 10000 * 4 / 6) / 4);
+});
+
+test('seller change: a deleted seller-to-seller hand-off moves nothing; its fee rolls into the seller\'s next finished hand-off, a change of seller or a batch', () => {
+	const x = sellerChangeFixture({ deletedFirst: true });
+	const r = x.f.compute();
+	assert.deepEqual(r.facts.sellerChanges.map(sc => sc.contractId), [x.exchange.contract_id]);
+	assert.deepEqual(holdersOf(r, x.handoff.contract_id), [[SELLER, 7], [SELLER_2, 3]]);
+	assert.deepEqual(brokerRowsOf(r, x.deleted.contract_id).map(fee => [fee.kind, fee.batchId, fee.batchIds, fee.attributed]),
+		[['deletedHandoff', x.handoff.contract_id, [x.handoff.contract_id], true]]);
+	const batch = r.batches[0];
+	assert.equal(batch.handoffCost, 20000);
+	assert.equal(batch.rolledIn, 10000);
+	approx(lotOf(r, x.lot.transaction_id).haulPerUnit, 3000 + 11100);
+	approx(r.crossCheck.unattributed, 0);
+
+	// The next finished hand-off is a batch (a type the seller never received): the fee rolls into it.
+	const y = sellerChangeFixture({ deletedFirst: true, exchangeType: T2 });
+	const ry = y.f.compute();
+	assert.deepEqual(ry.facts.sellerChanges, []);
+	const part = ry.batches.find(b => b.batchId === y.exchange.contract_id);
+	assert.deepEqual([part.handoffCost, part.rolledIn], [10000, 10000]);
+	assert.deepEqual(brokerRowsOf(ry, y.deleted.contract_id).map(fee => [fee.kind, fee.batchId, fee.batchIds]),
+		[['deletedHandoff', y.exchange.contract_id, [y.exchange.contract_id]]]);
+	const first = ry.batches.find(b => b.batchId === y.handoff.contract_id);
+	assert.deepEqual([first.handoffCost, first.rolledIn], [10000, 0]);
+});
+
+test('pool edge: an item exchange to or from a character who is not linked is a warning with its units, and changes no figure', () => {
+	const x = sellerChangeFixture();
+	const base = x.f.compute({ runs: x.runs });
+	const away = x.f.handoff({ from: SELLER, to: OUTSIDER, issued: at('11-08T00:00:00'), items: [[T1, 2]], price: 2000000, loc: D });
+	const arrived = x.f.handoff({ from: OUTSIDER, to: SELLER, issued: at('11-09T00:00:00'), items: [[T2, 500]], price: 0, brokerFee: 0, loc: D });
+	const unknown = x.f.handoff({ from: SELLER, to: OUTSIDER, issued: at('11-10T00:00:00'), items: [[T3, 1]], loc: D });
+	delete x.f.led(SELLER).contractItems[String(unknown.contract_id)];
+	const r = x.f.compute({ runs: x.runs });
+
+	assert.deepEqual(r.warnings.filter(w => w.kind === 'leftPool' || w.kind === 'enteredPool'), [
+		{ kind: 'leftPool', contractId: away.contract_id, counterpartyId: OUTSIDER, date: at('11-08T00:01:00'), price: 2000000, items: [{ typeId: T1, qty: 2 }], noItems: false },
+		{ kind: 'enteredPool', contractId: arrived.contract_id, counterpartyId: OUTSIDER, date: at('11-09T00:01:00'), price: 0, items: [{ typeId: T2, qty: 500 }], noItems: false },
+		{ kind: 'leftPool', contractId: unknown.contract_id, counterpartyId: OUTSIDER, date: at('11-10T00:01:00'), price: 1000000, items: [], noItems: true }
+	]);
+	assert.deepEqual(base.warnings.filter(w => w.kind === 'leftPool' || w.kind === 'enteredPool'), []);
+	// No accounting change: the totals, FIFO, lots, batches and changes of seller are as before.
+	assert.deepEqual(r.totals, base.totals);
+	assert.deepEqual(r.facts.sells, base.facts.sells);
+	assert.deepEqual(r.facts.lots, base.facts.lots);
+	assert.deepEqual(r.batches, base.batches);
+	assert.deepEqual(r.facts.sellerChanges, base.facts.sellerChanges);
+	assert.ok(!r.facts.fees.some(fee => [away, arrived, unknown].some(c => c.contract_id === fee.contractId)));
+});
+
+test('the first hand-off takes the issuer\'s own lots only: a lot the seller bought at the source stays unbatched', () => {
+	const f = makeFixture();
+	const ivan = f.buy(BUYER, { type: T1, qty: 5, price: 100, date: at('11-01T09:00:00') });
+	const grant = f.buy(SELLER, { type: T1, qty: 3, price: 120, date: at('11-01T10:00:00') }); // newer, same station
+	const h = f.handoff({ issued: at('11-01T12:00:00'), items: [[T1, 8]] });
+	const r = f.compute();
+	assert.deepEqual(r.batches.map(b => [b.batchId, b.items.map(it => [it.typeId, it.qty, it.sourcedQty, it.unsourcedQty])]), [[h.contract_id, [[T1, 8, 5, 3]]]]);
+	assert.equal(lotOf(r, ivan.transaction_id).batchId, h.contract_id);
+	assert.equal(lotOf(r, grant.transaction_id).batchId, null);
+	assert.equal(lotOf(r, grant.transaction_id).qty, 3, 'not split');
+	assert.deepEqual(r.warnings.filter(w => w.kind === 'unsourced').map(w => [w.batchId, w.typeId, w.qty]), [[h.contract_id, T1, 3]]);
+	assert.equal(r.totals.unbatchedLots, 1);
+	assert.deepEqual(r.facts.sellerChanges, []);
+});
+
+test('seller change: a hauler bonus paid by the new seller attaches to the courier; days on market are unchanged by the change', () => {
+	const withBonus = (x) => ({ x, bonus: x.f.donate(SELLER_2, HAULER_A, { amount: 50000, date: at('11-03T12:00:00') }) });
+	const { x, bonus } = withBonus(sellerChangeFixture());
+	const r = x.f.compute({ runs: x.runs });
+	const k = r.couriers.find(c => c.courierId === x.courier.contract_id);
+	assert.equal(k.bonus, 50000);
+	assert.equal(k.totalCost, 111000 + 50000);
+	assert.deepEqual(feeOf(r, bonus.id).map(fee => [fee.kind, fee.courierId, fee.counted, fee.attributed]), [['haulerBonus', x.courier.contract_id, true, true]]);
+	assert.equal(r.otherDonations.length, 0);
+	approx(lotOf(r, x.lot.transaction_id).haulPerUnit, 2000 + 16100);
+	const t1 = typeRow(r, T1);
+	assert.equal(t1.listedAt, at('11-02T14:00:00'), 'from the courier\'s delivery');
+	assert.equal(t1.soldOut, true);
+	approx(t1.daysOnMarket, 4 + 10 / 24);
+	const base = typeRow(withBonus(sellerChangeFixture({ change: false })).x.f.compute({ runs: x.runs }), T1);
+	assert.equal(t1.daysOnMarket, base.daysOnMarket);
+	assert.equal(t1.listedAt, base.listedAt);
+});
+
+test('seller change window: since mode dates a change by its completion; run mode counts the changes that moved its batches, their units and fees', () => {
+	const x = sellerChangeFixture({ secondBatch: 4, exchangeQty: 6, chain: true, maxSells: 2 });
+	const runs = [...x.runs, x.f.run({ id: 'r2', copiedAt: at('11-03T00:00:00'), rows: [[T1, 4]] })];
+	const older = x.handoff.contract_id;
+	const newer = x.handoff2.contract_id;
+	const all = x.f.compute({ runs });
+	assert.deepEqual(all.batches.map(b => [b.batchId, b.runId]), [[older, 'r1'], [newer, 'r2']]);
+	// The exchange moved 4 from the newer batch and 2 from the older; the hop 1 from the newer.
+	assert.deepEqual(all.facts.sellerChanges.map(sc => [sc.contractId, sc.items[0].from]), [
+		[x.exchange.contract_id, [{ batchId: newer, qty: 4 }, { batchId: older, qty: 2 }]],
+		[x.hop.contract_id, [{ batchId: newer, qty: 1 }]]
+	]);
+	assert.deepEqual([all.totals.sellerChanges, all.totals.sellerChangedUnits], [2, 7]);
+	const since = (iso) => x.f.compute({ runs, window: { since: iso } }).totals;
+	assert.deepEqual([since(at('11-06T00:00:00')).sellerChanges, since(at('11-06T00:00:00')).sellerChangedUnits], [2, 7]);
+	assert.deepEqual([since(at('11-06T12:00:00')).sellerChanges, since(at('11-06T12:00:00')).sellerChangedUnits], [1, 1], 'the exchange completed before the window');
+	assert.equal(since(at('11-07T00:02:00')).sellerChanges, 0);
+	const changeFees = (res) => res.facts.fees.filter(fee => fee.kind === 'sellerChange').map(fee => fee.contractId);
+	const r1 = x.f.compute({ runs, window: { runId: 'r1' } });
+	assert.deepEqual([r1.totals.sellerChanges, r1.totals.sellerChangedUnits], [1, 2], 'only the exchange moved units of r1\'s batch, two of them');
+	assert.deepEqual(changeFees(r1), [x.exchange.contract_id]);
+	const r2 = x.f.compute({ runs, window: { runId: 'r2' } });
+	assert.deepEqual([r2.totals.sellerChanges, r2.totals.sellerChangedUnits], [2, 5]);
+	assert.deepEqual(changeFees(r2), [x.exchange.contract_id, x.hop.contract_id]);
+});
+
+test('seller change fees in the fact table: kind sellerChange, every destination in batchIds, counted and attributed; nothing unattributed', () => {
+	const x = sellerChangeFixture({ secondBatch: 4, exchangeQty: 6 });
+	const r = x.f.compute();
+	const rows = brokerRowsOf(r, x.exchange.contract_id);
+	assert.deepEqual(rows.map(fee => [fee.kind, fee.batchId, fee.batchIds, fee.cost, fee.counted, fee.attributed]),
+		[['sellerChange', x.handoff2.contract_id, [x.handoff2.contract_id, x.handoff.contract_id], 10000, true, true]]);
+	assert.deepEqual(brokerRowsOf(r, x.handoff.contract_id).map(fee => [fee.kind, fee.batchIds]), [['handoff', [x.handoff.contract_id]]]);
+	assert.ok(r.facts.fees.filter(fee => fee.kind === 'courier').every(fee => Array.isArray(fee.batchIds) && fee.batchIds.length === 0));
+	approx(r.crossCheck.unattributed, 0);
+	assert.equal(r.crossCheck.internal, 0);
+});
+
+test('seller change: a contract of a type the seller never received nor bought is still a batch with unsourced units', () => {
+	const x = sellerChangeFixture({ exchangeType: T2 });
+	const r = x.f.compute();
+	assert.deepEqual(r.facts.sellerChanges, []);
+	assert.equal(r.totals.sellerChanges, 0);
 	const batch = r.batches.find(b => b.batchId === x.exchange.contract_id);
 	assert.deepEqual(batch.items.map(it => [it.typeId, it.qty, it.sourcedQty, it.unsourcedQty]), [[T2, 3, 0, 3]]);
 	assert.deepEqual(r.warnings.filter(w => w.kind === 'unsourced').map(w => [w.batchId, w.typeId, w.qty]), [[x.exchange.contract_id, T2, 3]]);
@@ -794,10 +1022,10 @@ test('transfer: a contract of a type the seller never received nor bought is sti
 	assert.ok(typeRow(r, T2).flags.includes('unsourced'));
 });
 
-test('transfer: a courier issued after it, with overlapping items, does not claim it', () => {
-	const x = transferFixture({ laterCourier: true });
+test('seller change: a courier issued after it, with overlapping items, does not claim it', () => {
+	const x = sellerChangeFixture({ laterCourier: true });
 	const r = x.f.compute();
-	assert.equal(r.facts.transfers.length, 1);
+	assert.equal(r.facts.sellerChanges.length, 1);
 	assert.deepEqual(r.batches.map(b => b.batchId), [x.handoff.contract_id]);
 	const later = r.couriers.find(k => k.courierId === x.later.contract_id);
 	assert.deepEqual(later.batchIds, []);
