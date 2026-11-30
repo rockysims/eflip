@@ -385,6 +385,12 @@
 
 	const COURIER_WORDS = { finished: 'delivered', in_progress: 'in transit', outstanding: 'waiting for a hauler', failed: 'failed', deleted: 'deleted', rejected: 'rejected', cancelled: 'cancelled', reversed: 'reversed' };
 
+	// A list of {typeId, qty} as "3 × A", "3 × A and 2 × B" or "3 × A, 2 × B and 1 × C".
+	const unitsText = (items) => {
+		const parts = items.map(it => `${fmtQty(it.qty)} \u00d7 ${nameOf(it.typeId)}`);
+		return parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
+	};
+
 	const renderRunInfo = () => {
 		const v = state.view;
 		if (!v) { setHtml(runInfoEl, ''); return; }
@@ -402,10 +408,28 @@
 		const names = (id) => esc(charName(id));
 		const open = state.batchesOpen === null ? v.isRun || v.isUnplanned : state.batchesOpen;
 		const batchIds = new Set(batches.map(b => b.batchId));
-		const warns = result.warnings.filter(w => (w.kind === 'unsourced' && batchIds.has(w.batchId)) || w.kind === 'failedCourier');
-		const warnText = (w) => (w.kind === 'failedCourier'
-			? `Courier contract ${w.courierId} failed; what it carried is a loss the page does not count.`
-			: `${fmtQty(w.qty)} \u00d7 ${nameOf(w.typeId)} in contract ${w.batchId} has no matching purchase (synced history starts ${w.historyFrom ? stamp(w.historyFrom) : DASH}).`);
+		// Item exchanges across the edge of the linked pool (leftPool, enteredPool) are shown for what the view covers:
+		// a run from its copiedAt on, a since window inside it, the unplanned view all of them.
+		const edgeFrom = v.isRun ? Date.parse(v.view.run.copiedAt) : (result.window.start === null ? -Infinity : Date.parse(result.window.start));
+		const edgeTo = v.isRun || v.isUnplanned ? Infinity : Date.parse(result.window.end);
+		const edgeInView = (w) => {
+			if (v.isUnplanned) return true;
+			const ms = Date.parse(w.date);
+			return Number.isFinite(ms) && ms >= edgeFrom && ms <= edgeTo;
+		};
+		const warns = result.warnings.filter(w => (w.kind === 'unsourced' && batchIds.has(w.batchId)) || w.kind === 'failedCourier'
+			|| ((w.kind === 'leftPool' || w.kind === 'enteredPool') && edgeInView(w)));
+		const warnText = (w) => {
+			if (w.kind === 'failedCourier') return `Courier contract ${w.courierId} failed; what it carried is a loss the page does not count.`;
+			if (w.kind === 'leftPool' || w.kind === 'enteredPool') {
+				// no item list fetched, or nothing included in it: "Its items" stands for the count
+				const lead = w.noItems || w.items.length === 0 ? 'Its items' : unitsText(w.items);
+				return w.kind === 'leftPool'
+					? `${lead} went to ${charName(w.counterpartyId)} by item exchange contract ${w.contractId} on ${stamp(w.date)}; that character is not linked, so what it sells is not counted. Link it to keep counting.`
+					: `${lead} came from ${charName(w.counterpartyId)} (not linked) by item exchange contract ${w.contractId} on ${stamp(w.date)}; sales of these units will show as uncovered.`;
+			}
+			return `${fmtQty(w.qty)} \u00d7 ${nameOf(w.typeId)} in contract ${w.batchId} has no matching purchase (synced history starts ${w.historyFrom ? stamp(w.historyFrom) : DASH}).`;
+		};
 		const warnLine = (w) => `<div class="warnLine"><span class="mark">\u26a0</span> ${esc(warnText(w))}</div>`;
 		// With the batch list open, a batch's warnings sit right under it; with it folded they stay in view below.
 		const shown = new Set();
@@ -422,10 +446,15 @@
 					shown.add(w);
 				}
 			}
-			return `<li>Hand-off (item exchange) contract ${b.batchId}, issued ${esc(stamp(b.dateIssued))}, ${names(b.issuerId)} ${ARROW} ${names(b.receiverId)}, ${b.items.length} types${isNum(b.volume) ? `, ${esc(fmtQty(b.volume))} m\u00b3` : ''} \u00b7 ${courier}${plan}${under}</li>`;
+			// one clause per change of seller, oldest first: the units, who now holds them, when, and the contract
+			const changes = b.sellerChanges.map(sc => ` \u00b7 seller changed: ${esc(unitsText(sc.items))} to ${names(sc.toId)} on ${esc(stamp(sc.at))} (contract ${sc.contractId})`).join('');
+			return `<li>Hand-off (item exchange) contract ${b.batchId}, issued ${esc(stamp(b.dateIssued))}, ${names(b.issuerId)} ${ARROW} ${names(b.receiverId)}, ${b.items.length} types${isNum(b.volume) ? `, ${esc(fmtQty(b.volume))} m\u00b3` : ''} \u00b7 ${courier}${changes}${plan}${under}</li>`;
 		});
 		if (items.length > 0) {
-			html += `<details id="batches"${open ? ' open' : ''}><summary>${items.length} batch${items.length === 1 ? '' : 'es'} in this ${v.isRun ? 'run' : 'window'}</summary><ul>${items.join('')}</ul></details>`;
+			// a change that moved units of several listed batches shows on each line but counts once
+			const changeCount = new Set(batches.flatMap(b => b.sellerChanges.map(sc => sc.contractId))).size;
+			const changeNote = changeCount > 0 ? `, ${changeCount} seller change${changeCount === 1 ? '' : 's'}` : '';
+			html += `<details id="batches"${open ? ' open' : ''}><summary>${items.length} batch${items.length === 1 ? '' : 'es'} in this ${v.isRun ? 'run' : 'window'}${changeNote}</summary><ul>${items.join('')}</ul></details>`;
 		}
 		const rest = warns.filter(w => !shown.has(w));
 		html += rest.map(warnLine).join('');
@@ -459,7 +488,7 @@
 		}
 		if (isNum(t.unbatchedLots)) add('unbatched lots', fmtQty(t.unbatchedLots), 'purchases in the window that no hand-off took: they stay out of this view, but what they sold is still counted in the sales');
 		if (isNum(t.unsourcedUnits)) add('unsourced units', fmtQty(t.unsourcedUnits), 'units in a hand-off contract with no matching purchase in the synced history');
-		if (isNum(t.transfers) && t.transfers > 0) add('transfers between characters', fmtQty(t.transfers), 'item-exchange contracts that moved units a selling character had received through an earlier hand-off to another linked character; the lots, their run and haul are unchanged');
+		if (isNum(t.sellerChanges) && t.sellerChanges > 0) add('seller changes', `${fmtQty(t.sellerChanges)}${t.sellerChangedUnits > 0 ? ` <span class="dim">(${fmtQty(t.sellerChangedUnits)} unit${t.sellerChangedUnits === 1 ? '' : 's'})</span>` : ''}`, 'item-exchange contracts that passed units of a batch from one linked seller to another; the batch, its run, cost and haul are unchanged, and the new seller\'s sales are counted with it');
 		if (isNum(t.otherDonations)) add('other donations', `${fmtQty(t.otherDonations)}${t.otherDonations > 0 ? ` <span class="dim">(${esc(fmtIsk(t.otherDonationsAmount))})</span>` : ''}`, 'donations to people who are not a courier\u2019s hauler: listed, never counted as cost');
 		if (isNum(t.uncoveredQty) && t.uncoveredQty > 0) add('uncovered units', `${fmtQty(t.uncoveredQty)}${isNum(t.uncoveredGross) && t.uncoveredGross > 0 ? ` <span class="dim">(${esc(fmtIsk(t.uncoveredGross))} gross)</span>` : ''}`, `units sold with no purchase left to match (bought before the synced history began, or by a character that is not linked): ${fmtExact(t.uncoveredGross)} of sales that stay out of gross, tax and realized profit`);
 		totalsEl.hidden = false;

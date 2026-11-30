@@ -1,0 +1,8 @@
+# Seller changes are named on the batch line
+
+- Situation: an item exchange between two linked sellers was a bare count, "transfers between characters", on the results page's totals strip, while the batch line kept reading "Ivan → Grant" (the first hand-off) and never said who holds the units now. The accounting now treats such a contract as a change of seller, not a new batch (plan decision 22), so the page has to say what moved, to whom and when.
+- Proposed: keep the count alone.
+- Chosen: the batch line gains one clause per change of seller, oldest first, after the courier clause: "· seller changed: 3 × Tritanium to Grant Isk on Nov 27, 14:03 (contract 123456789)", several types in one change as "3 × A and 2 × B to …" (the character's name on file, "character <id>" without one; the date through the page's usual stamp). The `<details>` summary counts them when there are any ("2 batches in this run, 1 seller change", one count per contract even when it moved units of several listed batches). The totals strip entry "transfers between characters" becomes "seller changes", the count with the units moved dimmed beside it ("1 (3 units)"), and its tooltip defines the term: "item-exchange contracts that passed units of a batch from one linked seller to another; the batch, its run, cost and haul are unchanged, and the new seller's sales are counted with it". The per-type table is unchanged and the word "transfer" leaves the page.
+- Why: "I'd like to be able to do an Item Exchange contract from one character to another and have it properly understood as a change of seller (not a new batch)" (owner, 2026-11-30); the naming was put to the owner as question 6 of the plan and he took the default ("default").
+- Pattern: none
+- Status: ruling

@@ -542,6 +542,20 @@ lookups.
      contract <id> has no matching purchase (synced through <date>)", and the run's dropdown entry
      carries a warning mark. Usual causes: a buy older than the synced history, a buy by a
      character that is not linked, or stock that was never bought on the market.
+   - A change of seller (rule 2, decision 22) is named on the batch line, after the courier
+     clause, one clause per change, oldest first: "seller changed: 3 × <type> to <character> on
+     <date> (contract <id>)", several types as "3 × A and 2 × B"; the batch list's summary counts
+     them ("2 batches in this run, 1 seller change", one per contract). The per-type table does
+     not change. (Ruling `2026-11-30--copy--seller-changes-are-named-on-the-batch-line`.)
+   - An item exchange across the edge of the linked pool (rule 12's `leftPool` and `enteredPool`)
+     is a warning line below the batch list, for the run (dated at or after its `copiedAt`), the
+     "since" window (dated inside it) or the unplanned view (all of them): "500 × <type> went to
+     character <id> by item exchange contract <id> on <date>; that character is not linked, so
+     what it sells is not counted. Link it to keep counting." or "500 × <type> came from
+     character <id> (not linked) by item exchange contract <id> on <date>; sales of these units
+     will show as uncovered."; "Its items" replaces the units when the item list was not fetched.
+     The accounting is unchanged until that character is linked. (Ruling
+     `2026-11-30--status--item-exchanges-across-the-linked-pool-warn`.)
 3. **Table, one row per type:**
    - name + type id, with flags `unplanned` / `unsourced` / `unarrived` / `est` / `uncovered` /
      `mismatch`;
@@ -556,7 +570,8 @@ lookups.
    Default sort: realized profit, descending.
 4. **Totals strip.** Spent, gross sales, tax, broker, haul (with bonuses if counted), realized
    profit and ROI, unrealized at cost and at market, predicted profit (run mode), the cross-check
-   remainder, and the counts of unbatched lots, unsourced units and other donations.
+   remainder, and the counts of unbatched lots, unsourced units, seller changes (with the units
+   they moved, "1 (3 units)", its tooltip defining the term) and other donations.
 5. **States.**
    - Empty: SSO not configured (`GET /api/config`) shows the setup steps. No characters shows
      "Link the characters that buy and sell". No trades in the window offers "widen window".
