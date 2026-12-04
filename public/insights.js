@@ -606,10 +606,10 @@
 	// Every run's per-item rows with their prediction: the selected run's own when a run is selected, else
 	// one compute() per run copied in the window (each over its own route, no market needed).
 	const calibrationRuns = async (v) => {
-		// the selected run is already worked out (v.rows), and is redone whenever new volumes change the haul split
+		// the selected run is already worked out (v.rows)
 		if (v.isRun) return { runs: [{ run: v.view.run, rows: v.rows }], skipped: 0, waiting: 0, capped: false };
-		// the others are worked out once per window, bonus choice, data load and set of known volumes
-		const key = `${v.view.sel.kind}:${v.view.sel.runId || v.view.sel.days || v.view.sel.date || ''}:${shared.countBonuses()}:${v.view.route.end}:${Object.keys(state.m3).length}`;
+		// the others are worked out once per window, bonus choice and data load
+		const key = `${v.view.sel.kind}:${v.view.sel.runId || v.view.sel.days || v.view.sel.date || ''}:${shared.countBonuses()}:${v.view.route.end}`;
 		if (calCache && calCache.key === key && calCache.ledgers === state.ledgers && calCache.snapshots === state.snapshots) return calCache.promise;
 		const promise = (async () => {
 			const startMs = v.result.window.start === null ? -Infinity : Date.parse(v.result.window.start);
@@ -1051,7 +1051,7 @@
 	const renderStatus = () => {
 		const parts = [];
 		if (state.busy) parts.push(state.busy);
-		if (state.typeProgress && state.typeProgress.total > 0) parts.push(`looking up item names and volumes ${state.typeProgress.done}/${state.typeProgress.total}`);
+		if (state.typeProgress && state.typeProgress.total > 0) parts.push(`looking up item names ${state.typeProgress.done}/${state.typeProgress.total}`);
 		setText(page.status, parts.join(' · '));
 		page.charts.classList.toggle('stale', !!state.busy && !!state.view); // refetch keeps the frame: the last charts stay, dimmed
 		const chars = state.characters || [];

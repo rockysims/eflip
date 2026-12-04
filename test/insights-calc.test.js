@@ -74,7 +74,7 @@ test('waterfall: the figures equal results-calc compute() totals for the same wi
 	const out = resultsCalc.compute({
 		characterIds: [A], ledgers: { [A]: ledger },
 		route: { startStationId: S, endStationId: D, startRegionId: 10000002, endRegionId: 10000043 },
-		runs: [], m3: { 501: 1 }, window: { since: '2026-10-31T00:00:00Z' }, now: Date.parse('2026-11-05T00:00:00Z')
+		runs: [], window: { since: '2026-10-31T00:00:00Z' }, now: Date.parse('2026-11-05T00:00:00Z')
 	});
 	assert.equal(out.totals.soldQty, 60);
 	const w = insights.waterfall({ rows: out.types });

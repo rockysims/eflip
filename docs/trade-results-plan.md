@@ -399,22 +399,27 @@ destination station D), the runs, packaged m3 per type, the window, and the bonu
    - Cost = −Σ journal rows of L with `context_id === contract_id` and ref_type in
      `contract_reward_deposited`, `contract_reward_refund`, `contract_brokers_fee`,
      `contract_deposit`, `contract_deposit_refund`, plus its bonuses when counted (rule 7).
-   - Split by packaged volume over the courier's items (`is_included: true`), else over its
-     batches' items: `share_T = qty_T × m3_T / Σ qty × m3`. The per-unit cost goes to the lots of
-     the batches it carries, so several batches in one courier share it by m3.
+   - Split by buy value over the units it carries, those of the courier's items
+     (`is_included: true`), else of its batches' items: `share_T = qty_T × price_T / Σ qty × price`,
+     where `price_T` is the quantity-weighted mean buy price of the lots of T it carries. The
+     per-unit cost goes to the lots of the batches it carries, so several batches in one courier
+     share it by value. Value, not volume (decision 23, 2026-12-03): the reward is a share of the
+     collateral, which is the goods' value, so a bulky unit costs no more to haul than a small one
+     of the same price. A type carried with no lot (all its units unsourced) is valued at the mean
+     unit value of the carried lots, flagged `est`.
    - A courier with no batch works as before: the per-unit cost goes to the oldest
-     not-yet-hauled lots of T bought before `date_issued`; with no item list, it is spread per m3
-     over the issuer's unhauled lots at S.
+     not-yet-hauled lots of T bought before `date_issued`; with no item list, it is spread by
+     value over the issuer's unhauled lots at S.
    - A `failed` contract shows a banner; losses are out of scope.
 7. **Internal flows and hauler bonuses.** Ignore `player_donation` between L characters and the
    price of item-exchange contracts within L; their fees are haul cost on that batch's lots, split
-   by m3 as in rule 6.
+   by buy value as in rule 6.
    - On a change of seller (rule 2), the issuer's `contract_brokers_fee` (plus anything rolled in
      from a deleted hand-off of the same issuer; a deleted hand-off's fee rolls into the issuer's
      next finished hand-off, whichever kind it is) is added to the hand-off cost of the batches
      the moved units came from, in proportion to the units from each, and to the contract's own
-     batch part the same way; from there it reaches the lots per m3 as any hand-off fee does. The
-     contract price stays internal.
+     batch part the same way; from there it reaches the lots by buy value as any hand-off fee
+     does. The contract price stays internal.
    - A **bonus** is a `player_donation` from L to a character not in L whose `second_party_id` is
      the `acceptor_id` of one of L's courier contracts, dated from its `date_accepted` to
      `date_completed` + 48 h (the user pays within 24 h of completion; open-ended while in
@@ -713,8 +718,8 @@ the Phase 2 samples, cover:
 - batches from item-exchange contracts: lot assignment per type, a split lot, `unsourcedQty`;
 - batch → run mapping: the 7-day edge, two runs, an unplanned batch, a run with no batch yet
   (waiting state);
-- courier matching to batches; one courier split by m3 over two batches; a courier with no batch,
-  with and without an item list;
+- courier matching to batches; one courier split over two batches (by m3 until 2026-12-03, by
+  buy value since: decision 23); a courier with no batch, with and without an item list;
 - hauler bonus matched by acceptor, inside and outside its dates; other donations; the toggle;
   internal flows ignored;
 - remaining in both views, days on market and projection, and the cross-check;
@@ -760,9 +765,10 @@ against the live samples, now binding:
    containers resolved, live couriers' loads, open sell orders at the destination).
 9. **Run-mode broker share**: units sold in [copiedAt, end] plus units held at the end, the run's
    lots against every exported lot; overlapping runs do not sum to 100 %.
-10. A missing m3 splits haul by units, flagged `est`; `firstListedAt` is the first snapshot after
-    arrival that saw any sell order of the type at the destination; `historyFrom` (the earliest
-    synced transaction) replaces the ambiguous "synced through".
+10. A type carried with no lot takes the mean unit value of the carried lots in the haul split,
+    flagged `est` (2026-12-03; until then a missing m3 split haul by units); `firstListedAt` is
+    the first snapshot after arrival that saw any sell order of the type at the destination;
+    `historyFrom` (the earliest synced transaction) replaces the ambiguous "synced through".
 
 ### Phase 5 — persist runs (sonnet; after the in-flight export edits land)
 Scope: `/api/runs` in `lib/api.js`, plus the Copy handler, an ISO `reportGeneratedAt`, the
@@ -1023,6 +1029,21 @@ Checked on the real ledger: the waterfall equals the totals strip to the cent. A
       pool-edge warnings); and pages that never named the new seller (the results page's batch
       line names each change of seller and its totals count them).
     - Couriers are unchanged: a courier contract is a haul, never a change of seller.
+23. Haul cost by value, not volume (2026-12-03, `planning/2026-12-03-haul-split-by-value/`).
+    Rocky: four Siren II (Support Fighters, 3,000 m³ each, bought at 28.27M, sold at 44.91M)
+    showed −5.15M a unit on the orders page while the export snapshot had promised +11.46M. The
+    sale was right (gross 179.6M, net 164.1M); the landed cost was 46.18M a unit because rule 6
+    split the courier's cost by packaged volume and the fighters were nearly all of it: about
+    71.6M of haul on four units, and the rest of that courier hauled almost for free. The export
+    page estimates haul as 10 % of the buy price (`HAULING_REWARD_FRACTION`), which is how Rocky
+    sets the reward: 10 % of the collateral, the goods' value. Settled with him: couriers (rule 6)
+    and hand-off fees (rule 7) split by buy value, `share_T = qty_T × price_T / Σ qty × price`,
+    `price_T` the quantity-weighted mean buy price of the type's carried lots; a type with no lot
+    takes the mean of the rest and flags `est`; the `m3` input to `results-calc.js` goes, and the
+    pages no longer recompute when volumes arrive. Every past batch is re-priced on the next load;
+    the total per courier is unchanged, only its split between items moves. Accepted trade-off:
+    lots of one type bought at different prices carry the same haul per unit (the collateral is a
+    rounded total anyway).
 
 ### Still open
 

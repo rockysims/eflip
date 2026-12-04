@@ -28,7 +28,8 @@ const ELSEWHERE = 60011866;
 const S_REGION_STATION = 60003001; // another station in the source region
 const REGION_S = 10000002;
 const REGION_D = 10000043;
-// Types, with packaged m3.
+// Types, with packaged m3: they only size the hand-off contracts' volume (couriers are matched to
+// batches by contract volume); a courier's cost is split by buy value, never by m3.
 const T1 = 501;
 const T2 = 502;
 const T3 = 503;
@@ -179,7 +180,7 @@ const makeFixture = ({ extraLinked = [] } = {}) => {
 		rows: rows.map(([typeId, qty, extra = {}]) => ({ typeId, name: `type ${typeId}`, m3: M3[typeId], qty, factor: 1, recommended: qty, ...extra })),
 		totals: { costMil: 0, revenueMil: 0, profitMil: 0, km3: 0 }, lastCopiedAt: copiedAt, copyCount: 1, context: {}
 	});
-	f.compute = (extra = {}) => compute({ characterIds: [BUYER, SELLER, ...extraLinked], ledgers, route: ROUTE, m3: M3, now: NOW, ...extra });
+	f.compute = (extra = {}) => compute({ characterIds: [BUYER, SELLER, ...extraLinked], ledgers, route: ROUTE, now: NOW, ...extra });
 	return f;
 };
 
@@ -571,11 +572,18 @@ test('batches: newest unbatched lots first per type, a split lot, unsourced unit
 	assert.equal(lotOf(r, l5.transaction_id).batchId, null);
 	assert.deepEqual(r.warnings.filter(w => w.kind === 'unsourced').map(w => [w.batchId, w.typeId, w.qty]), [[h.contract_id, T2, 1]]);
 	assert.ok(typeRow(r, T2).flags.includes('unsourced'));
-	// Hand-off fees (its own and the deleted one's) are haul cost split by m3: 9 x 1 + 3 x 10 = 39 m3.
+	// Hand-off fees (its own and the deleted one's, 20000) are haul cost split by buy value. T1 is worth
+	// the mean of its three lots, (3 x 120 + 4 x 110 + 2 x 100) / 9 = 1000 / 9 per unit, whichever lot
+	// a unit came from; T2 is 1000. The batch holds 9 T1 and 3 T2 (one unsourced, valued like the rest):
+	// 9 x 1000/9 + 3 x 1000 = 4000, so T1 takes 20000 x (1000/9) / 4000 = 5000/9 a unit and T2 5000.
 	assert.equal(batch.handoffCost, 10000);
 	assert.equal(batch.rolledIn, 10000);
-	approx(lotOf(r, l2.transaction_id).haulPerUnit, 20000 / 39);
-	approx(lotOf(r, l4.transaction_id).haulPerUnit, 200000 / 39);
+	approx(lotOf(r, l2.transaction_id).haulPerUnit, 5000 / 9);
+	approx(lotOf(r, l3.transaction_id).haulPerUnit, 5000 / 9);
+	approx(lotOf(r, l1.transaction_id).haulPerUnit, 5000 / 9);
+	approx(lotOf(r, l4.transaction_id).haulPerUnit, 5000);
+	// The unsourced T2 unit's 5000 reaches no lot: 20000 - 5000 lands on lots.
+	approx(r.facts.lots.reduce((acc, l) => acc + l.haulPerUnit * l.qty, 0), 15000);
 	const deletedFee = r.facts.fees.find(x => x.contractId === deleted.contract_id);
 	assert.equal(deletedFee.kind, 'deletedHandoff');
 	assert.equal(deletedFee.batchId, h.contract_id);
@@ -1049,7 +1057,7 @@ const courierFixture = () => {
 	return { f, orphanLot, orphan, t1Lot, t2Lot, b1, b2, dead, k, bonus };
 };
 
-test('a courier with an empty item list claims the batches whose volumes fit it, and splits its cost by m3 over both', () => {
+test('a courier with an empty item list claims the batches whose volumes fit it, and splits its cost by buy value over both', () => {
 	const x = courierFixture();
 	const r = x.f.compute();
 	const k = r.couriers.find(c => c.courierId === x.k.contract_id);
@@ -1060,11 +1068,11 @@ test('a courier with an empty item list claims the batches whose volumes fit it,
 	assert.deepEqual(k.rolledFrom, [x.dead.contract_id]);
 	assert.equal(k.bonus, 200000);
 	assert.equal(k.totalCost, 1232000);
-	// 10 x 1 m3 + 2 x 10 m3 = 30 m3.
-	approx(lotOf(r, x.t1Lot.transaction_id).haulPerUnit, 1232000 / 30);
-	approx(lotOf(r, x.t2Lot.transaction_id).haulPerUnit, 1232000 * 10 / 30);
+	// The goods cost 10 x 100 + 2 x 1000 = 3000, so a T1 unit takes 100/3000 of the cost and a T2 unit 1000/3000.
+	approx(lotOf(r, x.t1Lot.transaction_id).haulPerUnit, 1232000 * 100 / 3000);
+	approx(lotOf(r, x.t2Lot.transaction_id).haulPerUnit, 1232000 * 1000 / 3000);
 	assert.equal(lotOf(r, x.t1Lot.transaction_id).arrivedAt, at('11-02T14:00:00'));
-	assert.equal(lotOf(r, x.orphanLot.transaction_id).courierId, null, 'the old 5 m3 batch does not fit');
+	assert.equal(lotOf(r, x.orphanLot.transaction_id).courierId, null, 'the old 5 m3 batch does not fit the courier\'s volume');
 	assert.equal(r.batches.find(b => b.batchId === x.orphan.contract_id).courierId, null);
 	const dead = r.couriers.find(c => c.courierId === x.dead.contract_id);
 	assert.equal(dead.dead, true);
@@ -1094,18 +1102,47 @@ test('a courier with an item list claims the batches whose types overlap it, and
 	assert.equal(f.compute().couriers.length, 0);
 });
 
-test('a type with no packaged volume: haul is split by units instead, flagged est', () => {
+test('a type with no lot at all has no known value: it is valued at the mean of the rest, flagged est', () => {
 	const f = makeFixture();
 	const a = f.buy(BUYER, { type: T1, qty: 3, price: 100, date: at('11-01T00:00:00') });
-	const b = f.buy(BUYER, { type: T2, qty: 1, price: 100, date: at('11-01T00:00:00') });
-	f.handoff({ issued: at('11-01T01:00:00'), items: [[T1, 3], [T2, 1]], brokerFee: 400, volume: 13 });
+	const b = f.buy(BUYER, { type: T2, qty: 1, price: 1000, date: at('11-01T00:00:00') });
+	// T3 was never bought in the synced history: its 2 units are unsourced.
+	f.handoff({ issued: at('11-01T01:00:00'), items: [[T1, 3], [T2, 1], [T3, 2]], brokerFee: 3900 });
 	f.sell(SELLER, { type: T1, qty: 1, price: 500, date: at('11-02T00:00:00') });
-	const r = f.compute({ m3: { [T1]: 1 } });
-	approx(lotOf(r, a.transaction_id).haulPerUnit, 100);
-	approx(lotOf(r, b.transaction_id).haulPerUnit, 100);
+	const r = f.compute();
+	// The lots are worth 3 x 100 + 1 x 1000 = 1300 over 4 units: 325 a unit, the value given to T3.
+	// 3 x 100 + 1 x 1000 + 2 x 325 = 1950, so the 3900 fee gives T1 200 a unit, T2 2000 and T3 650.
+	approx(lotOf(r, a.transaction_id).haulPerUnit, 200);
+	approx(lotOf(r, b.transaction_id).haulPerUnit, 2000);
+	approx(r.facts.lots.reduce((acc, l) => acc + l.haulPerUnit * l.qty, 0), 3900 - 2 * 650, 1e-6); // T3's share reaches no lot
+	assert.equal(r.batches[0].unsourcedQty, 2);
 	assert.equal(lotOf(r, a.transaction_id).est, true);
+	assert.equal(lotOf(r, b.transaction_id).est, true);
 	assert.equal(r.batches[0].est, true);
 	assert.ok(typeRow(r, T1).flags.includes('est'));
+	assert.ok(typeRow(r, T2).flags.includes('est'));
+});
+
+test('a courier\'s reward is a share of the collateral, so it is split by buy value, not by m3 (the Siren II case)', () => {
+	const f = makeFixture();
+	// Four expensive units (the "fighters") and a hundred cheap ones; the reward is 10 % of what they cost.
+	const fighters = f.buy(BUYER, { type: T1, qty: 4, price: 28270000, date: at('11-02T09:00:00') });
+	const cheap = f.buy(BUYER, { type: T2, qty: 100, price: 1000000, date: at('11-02T09:00:00') });
+	const worth = 4 * 28270000 + 100 * 1000000;
+	f.handoff({ issued: at('11-02T10:00:00'), items: [[T1, 4], [T2, 100]], brokerFee: 0 });
+	const k = f.courier({ issued: at('11-02T11:30:00'), accepted: at('11-02T11:40:00'), completed: at('11-02T14:00:00'), volume: 4 * M3[T1] + 100 * M3[T2], reward: 0.1 * worth, brokerFee: 0, deposit: 0 });
+	// A caller that still passes packaged volumes (the fighters at 3000 m3) gets the same split.
+	for (const extra of [{}, { m3: { [T1]: 3000, [T2]: 1 } }]) {
+		const r = f.compute(extra);
+		const out = r.couriers.find(c => c.courierId === k.contract_id);
+		assert.equal(out.itemSource, 'batches');
+		approx(out.totalCost, 0.1 * worth);
+		approx(lotOf(r, fighters.transaction_id).haulPerUnit, 0.1 * 28270000, 1e-4);
+		approx(lotOf(r, cheap.transaction_id).haulPerUnit, 0.1 * 1000000, 1e-4);
+		assert.equal(lotOf(r, fighters.transaction_id).est, false);
+		assert.equal(out.est, false);
+		approx(r.facts.lots.reduce((acc, l) => acc + l.haulPerUnit * l.qty, 0), 0.1 * worth, 1e-4);
+	}
 });
 
 test('the "count hauler bonuses" toggle keeps the bonus off the courier cost', () => {
@@ -1114,7 +1151,7 @@ test('the "count hauler bonuses" toggle keeps the bonus off the courier cost', (
 	const k = r.couriers.find(c => c.courierId === x.k.contract_id);
 	assert.equal(k.bonus, 200000);
 	assert.equal(k.totalCost, 1032000);
-	approx(lotOf(r, x.t1Lot.transaction_id).haulPerUnit, 1032000 / 30);
+	approx(lotOf(r, x.t1Lot.transaction_id).haulPerUnit, 1032000 * 100 / 3000);
 	assert.equal(feeOf(r, x.bonus.id)[0].counted, false);
 	assert.equal(r.otherDonations.length, 0, 'still a bonus, just not counted');
 });
@@ -1130,6 +1167,7 @@ test('a courier with no batch but an item list hauls the oldest unhauled lots of
 	assert.equal(out.courierId, k.contract_id);
 	assert.equal(out.itemSource, 'items');
 	assert.deepEqual(out.carried, [{ typeId: T1, qty: 7 }]);
+	// One type bought at two prices (a at 100, b at 110): the haul is the same per unit.
 	approx(lotOf(r, a.transaction_id).haulPerUnit, 10000);
 	assert.equal(lotOf(r, b.transaction_id).qty, 2);
 	approx(lotOf(r, b.transaction_id).haulPerUnit, 10000);
@@ -1138,7 +1176,7 @@ test('a courier with no batch but an item list hauls the oldest unhauled lots of
 	assert.equal(lotOf(r, c.transaction_id).courierId, null, 'bought after the courier');
 });
 
-test('a courier with no batch and no item list spreads per m3 over the issuer\'s unhauled lots at the source', () => {
+test('a courier with no batch and no item list spreads by buy value over the issuer\'s unhauled lots at the source', () => {
 	const f = makeFixture();
 	const a = f.buy(BUYER, { type: T1, qty: 2, price: 100, date: at('11-01T00:00:00') });
 	const b = f.buy(BUYER, { type: T2, qty: 1, price: 1000, date: at('11-01T00:00:00') });
@@ -1147,7 +1185,7 @@ test('a courier with no batch and no item list spreads per m3 over the issuer\'s
 	f.courier({ issuer: BUYER, issued: at('11-02T00:00:00'), accepted: at('11-02T00:10:00'), completed: at('11-02T06:00:00'), reward: 12000, brokerFee: 0, deposit: 0, volume: 12 });
 	const r = f.compute();
 	assert.equal(r.couriers[0].itemSource, 'lots');
-	// 2 x 1 m3 + 1 x 10 m3 = 12 m3 for 12000 ISK.
+	// 2 x 100 + 1 x 1000 = 1200 of goods for 12000 ISK: 100/1200 of it per T1 unit, 1000/1200 per T2 unit.
 	approx(lotOf(r, a.transaction_id).haulPerUnit, 1000);
 	approx(lotOf(r, b.transaction_id).haulPerUnit, 10000);
 	assert.equal(lotOf(r, away.transaction_id).courierId, null);
@@ -1351,7 +1389,7 @@ test('fact table: every sells row ties back to a lot and a sell, and the sells s
 	const t1 = typeRow(r, T1);
 	assert.equal(t1.brokerListing, 1500);
 	assert.equal(t1.brokerRelist, 400);
-	// Haul: courier 300000 over 30 m3 = 10000 per T1 unit, plus the hand-off's 10000 over 10 units.
+	// Haul: courier 300000 over 10 x 100 + 2 x 1000 = 3000 of goods = 10000 per T1 unit, plus the hand-off's 10000 over 10 units.
 	approx(lotOf(r, x.t1Lot.transaction_id).haulPerUnit, 11000);
 	approx(lotOf(r, x.t2Lot.transaction_id).haulPerUnit, 100000 + 5000);
 	approx(r.totals.realizedProfit, r.types.reduce((acc, t) => acc + t.realizedProfit, 0));
@@ -1440,7 +1478,7 @@ test('pickBatchesByVolume picks the subset closest to the courier volume, prefer
 test('deterministic and pure: the same input gives the same output and is never mutated; now is required', () => {
 	const x = courierFixture();
 	x.f.sell(SELLER, { type: T1, qty: 3, price: 300, date: at('11-03T00:00:00') });
-	const input = { characterIds: [BUYER, SELLER], ledgers: x.f.ledgers, route: ROUTE, m3: M3, now: NOW };
+	const input = { characterIds: [BUYER, SELLER], ledgers: x.f.ledgers, route: ROUTE, now: NOW };
 	const before = JSON.stringify(input);
 	const one = compute(input);
 	const two = compute(JSON.parse(before));

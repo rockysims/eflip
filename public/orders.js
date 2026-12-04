@@ -364,11 +364,11 @@
 
 	//--- working it out
 
-	// What the facts depend on: the ledgers and snapshots as read, the packaged volumes known (they split the
-	// haul cost), and the route. A change in any of them means working the facts out again.
+	// What the facts depend on: the ledgers and snapshots as read, and the route. A change in any of them
+	// means working the facts out again.
 	const factsKeyNow = () => {
 		const route = currentRoute();
-		return [data.ledgerGen, data.snapshotGen, Object.keys(state.m3).length, route.start, route.end].join('|');
+		return [data.ledgerGen, data.snapshotGen, route.start, route.end].join('|');
 	};
 	const ensureFacts = () => {
 		const key = factsKeyNow();
@@ -1950,7 +1950,7 @@
 	//--- the page
 
 	const render = () => {
-		// the loader learned packaged volumes since the last sums (it re-renders when it does): the landed costs move
+		// the ledgers or the route changed since the last sums (the loader re-renders when it reloads): the landed costs move
 		if (data.loaded && data.facts && state.snapshotSince === null && data.factsKey !== factsKeyNow()) recompute();
 		renderBanners();
 		renderChips();

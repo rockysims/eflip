@@ -564,7 +564,7 @@ test('fee rate: a relist\'s pricePath keeps results-calc\'s at-null states last:
 	// 32 h ago (a 2 % listing fee), seen by the 30 h snapshot, re-priced 20 h ago (its fee row a second
 	// later) and expired at that price.
 	const factsOf = (laterPrice, laterFee) => resultsCalc.compute({
-		characterIds: [GRANT], route: { endStationId: D, endRegionId: REGION }, m3: {}, now: NOW,
+		characterIds: [GRANT], route: { endStationId: D, endRegionId: REGION }, now: NOW,
 		ledgers: { [GRANT]: {
 			transactions: [], contracts: [], contractItems: {},
 			journal: [[26000000001, ago(32 * HOUR), 200000], [26000000002, iso(NOW_MS - 20 * HOUR + 1000), laterFee]].map(([id, date, fee]) => ({

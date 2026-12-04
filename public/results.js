@@ -2,8 +2,8 @@
 //
 // What it shows: what the export runs really did (bought, hauled, sold, fees, what is left), from the
 // linked characters' synced ledgers, worked out by results-calc.js. Every figure is the user's own
-// ESI data via the server's /api routes (no token ever reaches this page); item names and packaged
-// volumes are the public type lookups of util.js; "at market" prices come from the destination market
+// ESI data via the server's /api routes (no token ever reaches this page); item names
+// are the public type lookups of util.js; "at market" prices come from the destination market
 // snapshot the last sync stored (GET /api/market), so nothing shown is missing from disk.
 //
 // The formatting, the window bar and the loader (config, characters, runs, ledger, snapshots, prices,
@@ -849,7 +849,7 @@
 			if (sel.soldOutHidden > 0) parts.push(`${nf.format(sel.soldOutHidden)} sold out hidden`);
 		}
 		if (state.busy) parts.push(state.busy);
-		if (state.typeProgress && state.typeProgress.total > 0) parts.push(`looking up item names and volumes ${state.typeProgress.done}/${state.typeProgress.total}`);
+		if (state.typeProgress && state.typeProgress.total > 0) parts.push(`looking up item names ${state.typeProgress.done}/${state.typeProgress.total}`);
 		setText(tableNote, parts.join(' · '));
 	};
 

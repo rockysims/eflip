@@ -170,14 +170,13 @@ const resultsShared = (() => {
 			snapshots: {},            // characterId -> retained snapshots, oldest first
 			snapshotSince: undefined, // ms the loaded snapshots reach back to; null: all; undefined: none loaded
 			names: {},                // typeId -> name
-			m3: {},                   // typeId -> packaged volume
 			market: new Map(),        // `${regionId}:${typeId}` -> best destination sell price, or null
 			marketSyncedAt: null,
 			view: null,               // the last computed view: {view, result, rows, totals, isRun, isUnplanned, batches, crossCheck}
 			computeError: null,
 			loadError: null,          // a refresh that failed while earlier data stays on screen
 			busy: '',                 // "Loading ..." text beside the window bar
-			typeProgress: null,       // {done, total} of item names and volumes being looked up
+			typeProgress: null,       // {done, total} of item names being looked up
 			hasLoaded: false
 		};
 
@@ -207,12 +206,11 @@ const resultsShared = (() => {
 		};
 		const nameOf = (typeId) => state.names[typeId] || `type ${typeId}`;
 
-		// The export page's own names and packaged volumes come with every saved run: free lookups.
+		// The export page's own item names come with every saved run: free lookups.
 		const seedFromRuns = () => {
 			for (const run of state.runs) {
 				for (const row of run.rows || []) {
 					if (typeof row.name === 'string' && state.names[row.typeId] === undefined) state.names[row.typeId] = row.name;
-					if (isNum(row.m3) && row.m3 > 0 && state.m3[row.typeId] === undefined) state.m3[row.typeId] = row.m3;
 				}
 			}
 		};
@@ -372,34 +370,21 @@ const resultsShared = (() => {
 			}
 		};
 
-		//--- item names and packaged volumes (public lookups, util.js)
+		//--- item names (public lookups, util.js)
 
 		const typeLoads = new Map(); // typeId -> promise
-		let m3Learned = false;       // a volume arrived that the last sums did not have
 		const loadTypes = (typeIds) => {
-			const todo = [...new Set(typeIds)].filter(id => !typeLoads.has(id) && (state.names[id] === undefined || state.m3[id] === undefined));
+			const todo = [...new Set(typeIds)].filter(id => !typeLoads.has(id) && state.names[id] === undefined);
 			if (todo.length === 0) return;
 			const progress = state.typeProgress || { done: 0, total: 0 };
 			progress.total += todo.length;
 			state.typeProgress = progress;
 			for (const id of todo) {
-				// both read the same public type record: util shares the one request
-				typeLoads.set(id, Promise.allSettled([util.getTypeName(id), util.getTypeM3(id)]).then(([name, m3]) => {
-					if (name.status === 'fulfilled' && typeof name.value === 'string') state.names[id] = name.value;
-					if (m3.status === 'fulfilled' && isNum(m3.value) && m3.value > 0 && state.m3[id] === undefined) {
-						state.m3[id] = m3.value;
-						m3Learned = true;
-					}
-				}).finally(() => {
+				typeLoads.set(id, util.getTypeName(id).then(name => {
+					if (typeof name === 'string') state.names[id] = name;
+				}, () => { /* the row keeps "type <id>" */ }).finally(() => {
 					progress.done++;
-					if (progress.done >= progress.total) {
-						if (state.typeProgress === progress) state.typeProgress = null;
-						// new volumes change the haul split: work the results out again
-						if (m3Learned) {
-							m3Learned = false;
-							apply();
-						}
-					}
+					if (progress.done >= progress.total && state.typeProgress === progress) state.typeProgress = null;
 					scheduleStatusRender();
 				}));
 			}
@@ -414,9 +399,8 @@ const resultsShared = (() => {
 			}, 300);
 		};
 
-		// Types whose packaged volume the haul split reads: what the contracts carry (a saved run brings
-		// its own rows' volumes). A courier matched without a hand-off splits by units and says est.
-		const volumeTypeIds = () => {
+		// Types the contracts carry: their names show on the hand-off and courier lines.
+		const contractTypeIds = () => {
 			const ids = new Set();
 			for (const led of Object.values(state.ledgers || {})) {
 				for (const list of Object.values(led.contractItems || {})) for (const it of list || []) if (it.is_included !== false) ids.add(it.type_id);
@@ -450,7 +434,6 @@ const resultsShared = (() => {
 					startRegionId: view.route.startRegionId, endRegionId: view.route.endRegionId
 				},
 				runs: state.runs,
-				m3: state.m3,
 				market,
 				window: view.sel.kind === 'unplanned' ? { since: null } : view.windowInput,
 				options: { countHaulerBonuses: countBonuses },
@@ -620,10 +603,10 @@ const resultsShared = (() => {
 			}
 		};
 
-		// Names for the rows on screen, and volumes for the haul split; new volumes redo the sums.
+		// Names for the rows on screen and for what the contracts carry.
 		const lookUpTypes = () => {
 			loadTypes(state.view ? state.view.rows.map(r => r.typeId) : []);
-			loadTypes(volumeTypeIds());
+			loadTypes(contractTypeIds());
 		};
 
 		//--- the window bar

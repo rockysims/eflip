@@ -76,10 +76,6 @@
 	const sellKey = (tx) => `${tx.characterId}:${tx.transaction_id}`;
 	const cmpLot = (a, b) => a.ms - b.ms || a.transactionId - b.transactionId || a.seq - b.seq;
 	const cmpIssued = (a, b) => (toMs(a.date_issued) || 0) - (toMs(b.date_issued) || 0) || a.contract_id - b.contract_id;
-	const m3Of = (ctx, typeId) => {
-		const v = ctx.m3[typeId];
-		return typeof v === 'number' && v > 0 ? v : null;
-	};
 	const marketOf = (ctx, typeId) => {
 		const v = ctx.market[typeId];
 		if (typeof v === 'number' && v > 0) return v;
@@ -87,17 +83,37 @@
 		return null;
 	};
 
-	// Spreads `cost` over the units in qtyByType (Map typeId -> qty) by packaged volume (rule 6):
-	// per-unit cost of T = cost * m3_T / sum(qty * m3). With any m3 unknown it splits by units
-	// instead and says so (est).
-	const perUnitByM3 = (ctx, cost, qtyByType) => {
+	// Spreads `cost` over the units in qtyByType (Map typeId -> qty) by buy value (rules 6 and 7): the
+	// hauler's reward is a share of the collateral, which is the goods' value, not their volume.
+	// `lots` are the lots the cost will land on; value_T is the quantity-weighted mean unitPrice of
+	// the lots of T among them (lots of one type bought at different prices carry the same haul per
+	// unit), and per-unit cost of T = cost * value_T / sum(qty_T * value_T). A type with units but no
+	// lot there has no known value: it takes the mean unit value of all the lots and the split says
+	// so (est). Units beyond a type's lots are valued like its lots and reach no lot.
+	const perUnitByValue = (cost, qtyByType, lots) => {
 		const entries = [...qtyByType].filter(([, qty]) => qty > 0);
-		const known = entries.every(([typeId]) => m3Of(ctx, typeId) !== null);
-		const weight = (typeId) => (known ? m3Of(ctx, typeId) : 1);
-		const total = sum(entries, ([typeId, qty]) => qty * weight(typeId));
+		const spent = new Map();
+		const units = new Map();
+		for (const lot of lots) {
+			addTo(spent, lot.typeId, num(lot.unitPrice) * lot.qty);
+			addTo(units, lot.typeId, lot.qty);
+		}
+		const lotUnits = sum(lots, l => l.qty);
+		const meanValue = lotUnits > 0 ? sum(lots, l => num(l.unitPrice) * l.qty) / lotUnits : 0;
+		let est = false;
+		const value = new Map();
+		for (const [typeId] of entries) {
+			if (units.get(typeId) > 0) {
+				value.set(typeId, spent.get(typeId) / units.get(typeId));
+			} else {
+				value.set(typeId, meanValue);
+				est = true;
+			}
+		}
+		const total = sum(entries, ([typeId, qty]) => qty * value.get(typeId));
 		const perUnit = new Map();
-		if (total > 0) for (const [typeId] of entries) perUnit.set(typeId, cost * weight(typeId) / total);
-		return { perUnit, est: !known && entries.length > 0 };
+		if (total > 0) for (const [typeId] of entries) perUnit.set(typeId, cost * value.get(typeId) / total);
+		return { perUnit, est };
 	};
 
 	// Newest-first candidates (at most 12); the subset whose summed contract volume comes closest to
@@ -179,7 +195,6 @@
 			opt, now, ids, L: new Set(ids), route,
 			S: route.startStationId === undefined || route.startStationId === null ? null : Number(route.startStationId),
 			D: route.endStationId === undefined || route.endStationId === null ? null : Number(route.endStationId),
-			m3: input.m3 || {},
 			market: input.market || {},
 			runsIn: Array.isArray(input.runs) ? input.runs : [],
 			windowIn: input.window || {},
@@ -791,9 +806,9 @@
 	// Decision 22 (plan decision 10): a finished hand-off's fees, plus whatever rolled in from dead
 	// hand-offs, are split by units over the batches its change of seller moved units from and its
 	// own batch part (all to the batch part when it carries no units), and reach each batch's lots
-	// per m3. A dead hand-off's fees roll into the next finished hand-off of the same issuer (its
-	// replacement), whether that one is a change of seller or a batch; with none they stay
-	// unattributed.
+	// by buy value, the same split as a courier's cost. A dead hand-off's fees roll into the next
+	// finished hand-off of the same issuer (its replacement), whether that one is a change of seller
+	// or a batch; with none they stay unattributed.
 	const attributeHandoffs = (ctx) => {
 		const finished = ctx.handoffs.filter(c => isFinished(c.status));
 		const rolledIn = new Map(); // contractId -> cost rolled in from dead hand-offs
@@ -843,10 +858,10 @@
 			const cost = batch.handoffCost + batch.rolledIn;
 			if (cost === 0) continue;
 			const qtyByType = new Map(batch.items.map(it => [it.typeId, it.qty]));
-			const { perUnit, est } = perUnitByM3(ctx, cost, qtyByType);
+			const batchLots = ctx.lots.filter(l => l.batchId === batch.batchId);
+			const { perUnit, est } = perUnitByValue(cost, qtyByType, batchLots);
 			batch.est = batch.est || est;
-			for (const lot of ctx.lots) {
-				if (lot.batchId !== batch.batchId) continue;
+			for (const lot of batchLots) {
 				addHaul(lot, perUnit.get(lot.typeId) || 0, 'handoff', batch.batchId);
 				if (est) lot.est = true;
 			}
@@ -899,9 +914,10 @@
 	// - with an empty item list (every courier in the 2026-11-19 sample came back empty), the
 	//   unclaimed batches issued at or before it at its start location whose summed contract volume
 	//   best fits its own volume.
-	// Its cost (+ rolled-in, + bonuses when counted) is split per m3 over its items, else over its
-	// batches' items. With no batch: the oldest unhauled lots of each item type bought before it, or,
-	// with no item list either, the issuer's unhauled lots at S, per m3.
+	// Its cost (+ rolled-in, + bonuses when counted) is split by buy value over its items, else over
+	// its batches' items (the hauler's reward is a share of the collateral, i.e. of the goods' value).
+	// With no batch: the oldest unhauled lots of each item type bought before it, or, with no item
+	// list either, the issuer's unhauled lots at S, by buy value.
 	const buildCouriers = (ctx) => {
 		const { opt } = ctx;
 		const list = [...ctx.contracts.values()]
@@ -954,7 +970,6 @@
 				if (isFinished(k.status)) lot.arrivedMs = k.completedMs !== null ? k.completedMs : k.issuedMs;
 			};
 			let carried = [];
-			let perUnit = new Map();
 			if (batches.length > 0) {
 				for (const b of batches) {
 					claimed.add(b.batchId);
@@ -965,7 +980,6 @@
 				for (const b of batches) for (const it of b.items) addTo(batchQty, it.typeId, it.qty);
 				k.itemSource = items.length > 0 ? 'items' : 'batches';
 				k.carriedQty = items.length > 0 ? itemQty : batchQty;
-				({ perUnit, est: k.est } = perUnitByM3(ctx, k.totalCost, k.carriedQty));
 				const ids = new Set(k.batchIds);
 				carried = ctx.lots.filter(l => ids.has(l.batchId));
 			} else if (items.length > 0) {
@@ -982,15 +996,15 @@
 						need -= lot.qty;
 					}
 				}
-				({ perUnit, est: k.est } = perUnitByM3(ctx, k.totalCost, k.carriedQty));
 			} else {
 				carried = ctx.lots.filter(l => l.courierId === null && l.characterId === c.issuer_id && ctx.nearS(l.locationId) && l.ms <= k.issuedMs);
 				k.itemSource = carried.length > 0 ? 'lots' : 'none';
 				const lotQty = new Map();
 				for (const lot of carried) addTo(lotQty, lot.typeId, lot.qty);
 				k.carriedQty = lotQty;
-				({ perUnit, est: k.est } = perUnitByM3(ctx, k.totalCost, lotQty));
 			}
+			const { perUnit, est } = perUnitByValue(k.totalCost, k.carriedQty, carried);
+			k.est = est;
 			for (const lot of carried) {
 				arrive(lot);
 				addHaul(lot, perUnit.get(lot.typeId) || 0, 'courier', k.courierId);
@@ -1646,7 +1660,7 @@
 	//     contracts, contractItems: {<contractId>: items}, snapshots: [{syncedAt, orders, assets, balance}]}}
 	//   route: {startStationId, endStationId, startSystemId?, endSystemId?, startRegionId?, endRegionId?}
 	//   locations: {<locationId>: {systemId?, regionId?}} (optional; orders supply regions too)
-	//   runs: persisted export runs (Comparison 1); m3: {<typeId>: packaged m3};
+	//   runs: persisted export runs (Comparison 1);
 	//   market: {<typeId>: best destination sell price | {bestSell}}
 	//   window: {since?, until?} or {runId}; options: overrides for defaultOptions; now (required).
 	const compute = (input = {}) => {
@@ -1673,6 +1687,6 @@
 	return {
 		compute,
 		// exposed for tests
-		_internal: { toMs, iso, pickBatchesByVolume, perUnitByM3, assignByGap }
+		_internal: { toMs, iso, pickBatchesByVolume, perUnitByValue, assignByGap }
 	};
 });

@@ -197,7 +197,6 @@ const realizedForRun = ({ run, window, inputs, ids, nowMs }) => {
 		})),
 		route: { startStationId: run.route.startStationId, endStationId: run.route.endStationId },
 		runs: inputs.runs,
-		m3: inputs.m3,
 		window: { since: window.copiedMs, until: window.endMs - 1 },
 		now: nowMs
 	};
