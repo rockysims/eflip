@@ -2,11 +2,11 @@
 kind: plan
 size: sm
 depth: roadmap
-status: in progress
+status: done
 repo: eflip
 created: 2026-12-03
-completed:
-commit:
+completed: 2026-12-03
+commit: 81f10a2
 adr: none
 ---
 
