@@ -65,6 +65,20 @@ is more plumbing than the check is worth; the plan infers from lots and notes th
 4. **Wording on the batch line.** Proposed: "Courier contract 123 (delivered, reward 21M), issued
    2026-12-06 14:02, Max Isk bought and sells, 7 types from purchases · no hand-off". Default: that.
 
+## Rocky's answers so far (2026-12-06)
+
+- 1: asked back whether the default really lets a lot bought and left in Jita read as shipped. Yes:
+  the courier's item list is empty, so the contents are a guess. Better guesses cost more: a
+  volume fit of the lots to the courier's `volume` (needs packaged volumes back in the calc), or
+  checking the next asset snapshot for units still in the Jita hangar. Open: does Rocky ever buy
+  in Jita and not ship it in the next courier? If never, the default stands; if so, volume fit.
+- 2: the question was unclear; rephrased (a seller who also buys at the source: do his own lots
+  join the courier's hand-off batch or stay unbatched?). Open.
+- 3: **yes**, an outstanding or in-progress courier already forms the batch.
+- 4: **yes**, that wording.
+- The item-list path (per type, newest first, rest unsourced, as a hand-off): **yes**.
+- Implementation not to start yet.
+
 ## Alternatives considered
 
 - Synthesise an item-exchange-shaped contract and feed it to rule 2: fewer code paths, but it
