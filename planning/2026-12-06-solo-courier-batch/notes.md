@@ -137,3 +137,19 @@ volumes arrive. For the volume fit the volumes must be there at load, determinis
 - The browser's `util.getTypeM3` (7-day cache via `/file/`) is what the export page uses; the
   export run rows carry `m3` per planned type. Not enough alone: an impulse buy is not in any
   run, and a lazy lookup recomputes on arrival.
+
+## Rocky, round three (2026-12-06)
+
+"Let's make the rule stricter so the items remain unbatched unless we have a clear match. If the
+cluster matches the courier's km3 exactly (or almost exactly due to floating point encoding), else
+don't try to batch it because it's not a clear and exact fit." Adopted: whole cluster or nothing;
+subsets and near fits are gone; a courier that batches nothing also hauls nothing (the old
+no-batch cost fallbacks go with it). Tolerance 0.01 m³, since ESI gives volumes to two decimals.
+
+Asked to be reminded of decision 23 ("I may need to soften it"). Decision 23 (2026-12-03) has two
+parts: (a) couriers and hand-off fees split their cost by **buy value**, not packaged volume (the
+Siren II case); (b) the `m3` input to `results-calc.js` was removed and the pages stopped
+recomputing when volumes arrived from the browser's lazy type lookups. This plan keeps (a) whole.
+It reverses the letter of (b), volumes come back into the calc, but not its purpose: they arrive
+from the ledger at load (the sync keeps them), so nothing recomputes when a lookup lands. Decision
+24 should say so explicitly rather than soften 23.
