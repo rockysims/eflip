@@ -2,9 +2,11 @@
 kind: plan
 size: md
 depth: roadmap
-status: proposed
+status: done
 repo: eflip
 created: 2026-12-06
+completed: 2026-12-06
+commit: d660eea
 adr: none
 ---
 
