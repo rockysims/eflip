@@ -508,7 +508,7 @@
 
 	const modelSellThrough = (v) => {
 		const sc = scoped(v);
-		if (sc.batches.length === 0) return emptyWindow('No batches in this window', `No hand-off to the seller was issued in ${windowWord(v)}, so there is nothing to follow from arrival to sold out.`);
+		if (sc.batches.length === 0) return emptyWindow('No batches in this window', `No hand-off or courier to the seller was issued in ${windowWord(v)}, so there is nothing to follow from arrival to sold out.`);
 		const out = ic.sellThrough({ batches: sc.batches, lots: sc.lots, sells: sc.sells, runs: state.runs, now: v.view.now });
 		if (out.series.length === 0) {
 			return emptyWindow('No batch has arrived yet', `${out.pending.length === 1 ? 'The batch in this window has' : `The ${out.pending.length} batches in this window have`} no courier delivery on record, so the clock (days since arrival) has not started.`);
@@ -636,10 +636,10 @@
 	};
 
 	const modelCalibration = (v, data) => {
-		if (v.isUnplanned) return emptyWindow('Unplanned batches have no prediction', 'These hand-offs were not preceded by an export run, so there is nothing to compare. Pick a run, or a window that holds runs.', true);
+		if (v.isUnplanned) return emptyWindow('Unplanned batches have no prediction', 'These hand-offs and couriers were not preceded by an export run, so there is nothing to compare. Pick a run, or a window that holds runs.', true);
 		const points = ic.calibration(data.runs);
 		if (points.length === 0) {
-			return emptyWindow('Nothing to compare yet', `${v.isRun ? 'This run has no sale of an item from its plan yet.' : data.runs.length === 0 ? 'No export run with a hand-off in this window.' : 'The runs in this window have no sales or no item that appears in their plan yet.'}${data.waiting > 0 ? ` ${data.waiting} run${data.waiting === 1 ? ' is' : 's are'} still waiting for a hand-off.` : ''}`);
+			return emptyWindow('Nothing to compare yet', `${v.isRun ? 'This run has no sale of an item from its plan yet.' : data.runs.length === 0 ? 'No export run with a hand-off or courier in this window.' : 'The runs in this window have no sales or no item that appears in their plan yet.'}${data.waiting > 0 ? ` ${data.waiting} run${data.waiting === 1 ? ' is' : 's are'} still waiting for a hand-off.` : ''}`);
 		}
 		const runOrder = [...new Set(points.map(p => p.runId))];
 		const newest = data.runs.map(r => r.run).filter(r => runOrder.includes(r.id)).sort((a, b) => Date.parse(b.copiedAt) - Date.parse(a.copiedAt));
@@ -763,7 +763,7 @@
 	const footCalibration = (m) => {
 		const lines = ['Profit is per item: the run’s predicted profit per item against the realized profit per unit sold so far (sales tax, listing and relist fees, haul and buy cost all in). The axes are stretched logarithmically around zero so cheap and expensive items fit one picture.'];
 		if (m.runs.length > 3) lines.push('The three newest runs take a colour each, the rest are grey: a scatter with more colours stops being readable. The table lists every run.');
-		if (m.waiting > 0) lines.push(`${m.waiting} run${m.waiting === 1 ? '' : 's'} in the window ${m.waiting === 1 ? 'is' : 'are'} still waiting for a hand-off and ${m.waiting === 1 ? 'is' : 'are'} left out.`);
+		if (m.waiting > 0) lines.push(`${m.waiting} run${m.waiting === 1 ? '' : 's'} in the window ${m.waiting === 1 ? 'is' : 'are'} still waiting for a hand-off or courier and ${m.waiting === 1 ? 'is' : 'are'} left out.`);
 		if (m.capped) lines.push(`Only the ${CAL_MAX_RUNS} newest runs are worked out.`);
 		return lines;
 	};

@@ -172,6 +172,8 @@ test('GET /api/ledger returns the merged ledgers, optionally from a date', async
 	assert.equal(ivan.journal.length, 2);
 	assert.deepEqual(ivan.contracts.map(row => row.contract_id), [9001]);
 	assert.deepEqual(ivan.contractItems['9001'].map(item => item.type_id), [34]);
+	assert.ok(Array.isArray(all.json.types) && all.json.types.length > 0, 'the types the sync kept');
+	for (const typeId of [34]) assert.ok(all.json.types.some(rec => rec.typeId === typeId && typeof rec.name === 'string' && 'packagedVolume' in rec));
 	assert.equal(ivan.sync.status, 'ok');
 	assert.deepEqual(all.json.characters[GRANT].transactions, []);
 	assert.deepEqual(all.json.structures, {});

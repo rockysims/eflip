@@ -148,7 +148,8 @@ test('every request carries the ESI headers and the versionless URL style', asyn
 		assert.equal(call.headers.accept, 'application/json');
 		assert.equal(call.headers['user-agent'], 'eflip-test/1.0');
 		assert.equal(call.headers['x-compatibility-date'], '2026-08-18');
-		assert.equal(call.headers.authorization, `Bearer token-${IVAN}`);
+		if (call.path.startsWith('/universe/types/')) assert.equal(call.headers.authorization, undefined, 'the type route is public');
+		else assert.equal(call.headers.authorization, `Bearer token-${IVAN}`);
 	}
 });
 
@@ -850,4 +851,57 @@ test('a status read while a storage run yields is not answered after the run: th
 
 	clock.advance(1000);
 	assert.equal(service.storageStatus().total, result.totalAfter, 'not the measurement taken before the trim');
+});
+
+test('the types step fetches only the types types.json lacks, publicly, and keeps the raw-first record', async (t) => {
+	const { dataDir, fake, service, clock } = setup(t);
+	fake.types.set(35, { type_id: 35, name: 'Pyerite', group_id: 18, volume: 0.01, packaged_volume: 0.01 });
+	fake.character(IVAN, {
+		transactions: [tx(6001, { type_id: 34 }), tx(6002, { type_id: 34 })],
+		contracts: [contract(9002, { type: 'courier', status: 'outstanding' })],
+		contractItems: { 9002: [contractItem(1, 35, 5), contractItem(2, 34, 5)] },
+	});
+	const first = await service.syncCharacter(IVAN, { force: true });
+	assert.deepEqual(fake.callsTo(/\/universe\/types\//).map(call => call.path), ['/universe/types/34', '/universe/types/35']);
+	for (const call of fake.callsTo(/\/universe\/types\//)) assert.equal(call.headers.authorization, undefined);
+	assert.equal(first.typesPending, 0);
+	assert.equal(first.routes.types.rowsAdded, 2);
+	const types = readJson(path.join(dataDir, 'ledger', 'types.json'));
+	assert.deepEqual(types['35'], { typeId: 35, name: 'Pyerite', packagedVolume: 0.01, volume: 0.01, groupId: 18, fetchedAt: types['35'].fetchedAt });
+	assert.equal(types['34'].name, 'Type 34');
+
+	clock.advance(2 * HOUR);
+	fake.character(IVAN).transactions.push(tx(6003, { type_id: 36 }));
+	fake.reset();
+	await service.syncCharacter(IVAN, { force: true });
+	assert.deepEqual(fake.callsTo(/\/universe\/types\//).map(call => call.path), ['/universe/types/36'], 'known types are not asked again');
+});
+
+test('at most 60 type calls per sync; the rest is reported as typesPending and fetched next time', async (t) => {
+	const { dataDir, fake, service, clock } = setup(t);
+	fake.character(IVAN, { transactions: Array.from({ length: 70 }, (_, i) => tx(6000 + i, { type_id: 1000 + i })) });
+	const first = await service.syncCharacter(IVAN, { force: true });
+	assert.equal(fake.callsTo(/\/universe\/types\//).length, 60);
+	assert.equal(first.typesPending, 10);
+	assert.equal(Object.keys(readJson(path.join(dataDir, 'ledger', 'types.json'))).length, 60);
+
+	clock.advance(2 * HOUR);
+	fake.reset();
+	const second = await service.syncCharacter(IVAN, { force: true });
+	assert.equal(fake.callsTo(/\/universe\/types\//).length, 10);
+	assert.equal(second.typesPending, 0);
+	assert.equal(Object.keys(readJson(path.join(dataDir, 'ledger', 'types.json'))).length, 70);
+});
+
+test('a type ESI does not know is asked once and does not stop the sync', async (t) => {
+	const { fake, service, clock } = setup(t);
+	fake.types.set(34, 'missing');
+	fake.character(IVAN, { transactions: [tx(6001, { type_id: 34 }), tx(6002, { type_id: 35 })] });
+	const first = await service.syncCharacter(IVAN, { force: true });
+	assert.equal(first.status, 'ok');
+	assert.deepEqual(first.errors, []);
+	clock.advance(2 * HOUR);
+	fake.reset();
+	await service.syncCharacter(IVAN, { force: true });
+	assert.equal(fake.callsTo(/\/universe\/types\//).length, 0);
 });

@@ -212,3 +212,19 @@ test('book logs are written gzipped with the stable text inside; a plain log fro
 	assert.equal(ledger.bookLogFile(10000043, 37), null);
 	assert.deepEqual(ledger.readBookLog(10000043, 37), { samples: [], orders: {} });
 });
+
+test('types.json is pool-wide, merged by type id, and rewritten only when something changed', (t) => {
+	const dataDir = tmpDataDir(t);
+	const ledger = createLedger({ dataDir });
+	assert.deepEqual(ledger.readTypes(), {});
+	const rec = (typeId, extra = {}) => ({ typeId, name: `T${typeId}`, packagedVolume: 0.1, volume: 1, groupId: 18, fetchedAt: '2026-12-06T00:00:00.000Z', ...extra });
+	assert.deepEqual(ledger.mergeTypes([rec(35), rec(34)]), { added: 2, changed: 0 });
+	assert.deepEqual(Object.keys(ledger.readTypes()), ['34', '35']);
+	const file = path.join(dataDir, 'ledger', 'types.json');
+	const before = fs.statSync(file).mtimeMs;
+	assert.deepEqual(ledger.mergeTypes([rec(34)]), { added: 0, changed: 0 });
+	assert.equal(fs.statSync(file).mtimeMs, before);
+	assert.deepEqual(ledger.mergeTypes([rec(34, { packagedVolume: 0.2 }), rec(36)]), { added: 1, changed: 1 });
+	assert.equal(ledger.readTypes()['34'].packagedVolume, 0.2);
+	assert.equal(ledger.readTypes()['35'].name, 'T35');
+});

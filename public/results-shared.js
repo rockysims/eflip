@@ -169,6 +169,7 @@ const resultsShared = (() => {
 			ledgers: null,            // GET /api/ledger .characters
 			snapshots: {},            // characterId -> retained snapshots, oldest first
 			snapshotSince: undefined, // ms the loaded snapshots reach back to; null: all; undefined: none loaded
+			types: {},                // GET /api/ledger .types by typeId: {typeId, name, packagedVolume, volume, groupId, fetchedAt}
 			names: {},                // typeId -> name
 			market: new Map(),        // `${regionId}:${typeId}` -> best destination sell price, or null
 			marketSyncedAt: null,
@@ -305,6 +306,12 @@ const resultsShared = (() => {
 				state.sync = sync;
 				state.runs = Array.isArray(runs) ? runs : [];
 				state.ledgers = ledger.characters || {};
+				state.types = {};
+				for (const record of Array.isArray(ledger.types) ? ledger.types : []) {
+					state.types[record.typeId] = record;
+					// the ledger's name comes first; the lazy lookup only asks for ids still unnamed
+					if (typeof record.name === 'string') state.names[record.typeId] = record.name;
+				}
 				state.snapshotSince = undefined;
 				state.market.clear();
 				state.marketSyncedAt = null;
@@ -434,6 +441,7 @@ const resultsShared = (() => {
 					startRegionId: view.route.startRegionId, endRegionId: view.route.endRegionId
 				},
 				runs: state.runs,
+				types: state.types,
 				market,
 				window: view.sel.kind === 'unplanned' ? { since: null } : view.windowInput,
 				options: { countHaulerBonuses: countBonuses },

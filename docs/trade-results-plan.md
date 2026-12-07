@@ -321,7 +321,12 @@ Added by Phase 3 (2026-11-19), beside the files above:
 ## Profit accounting rules (`public/results-calc.js`, pure, UMD like `estimate.js`)
 
 Inputs: the merged ledgers of the selected characters (set L), the route (source station S,
-destination station D), the runs, packaged m3 per type, the window, and the bonus toggle.
+destination station D), the runs, the window, and the bonus toggle. Packaged volumes (`types`, the
+ledger's `types.json`) come back as an input of one use only: to check a courier batch's inferred
+contents against the courier's volume (rule 6, decision 24). The sync keeps them: it fetches the
+public `/universe/types/{id}` for every type in the linked ledgers it lacks (at most
+`MAX_TYPE_CALLS` = 60 a sync, `typesPending` for what is left), and `/api/ledger` returns them, so
+a page never recomputes when a lookup lands. They are never a cost input (decision 23).
 
 1. **Scope.** Count transactions of L with `is_personal: true` and `client_id` ∉ L.
    - Every buy, at any location, becomes a lot. Batches (rule 2) decide what counts as exported.
@@ -371,6 +376,9 @@ destination station D), the runs, packaged m3 per type, the window, and the bonu
      not yet passed on, not unsold. A hand-off of more units than the issuer still has is
      allocated from custody without a flag, and shows later as uncovered units on the receiver's
      sells (rule 3).
+   - A courier that claims no hand-off can be a batch of its own, a **courier batch** (decision 24,
+     2026-12-06): one character buys at S, couriers to D and sells there, with no item exchange.
+     Its issuer is its receiver and its contract id is the batch id; rule 6 says what it holds.
    - Lots no batch consumes stay unbatched and show as a count, not as P&L exclusions.
    - An item exchange that crosses the edge of L is not a hand-off: a finished one from a
      character of L to one outside it, or the reverse, adds a warning (rule 12) and changes no
@@ -407,9 +415,34 @@ destination station D), the runs, packaged m3 per type, the window, and the bonu
      collateral, which is the goods' value, so a bulky unit costs no more to haul than a small one
      of the same price. A type carried with no lot (all its units unsourced) is valued at the mean
      unit value of the carried lots, flagged `est`.
-   - A courier with no batch works as before: the per-unit cost goes to the oldest
-     not-yet-hauled lots of T bought before `date_issued`; with no item list, it is spread by
-     value over the issuer's unhauled lots at S.
+   - **Courier batch** (decision 24). A live courier that claims no hand-off batch forms a batch
+     under its own contract id, issuer = receiver, `kind: 'courier'`, no hand-off cost, holding
+     what its issuer bought for it. Couriers claim in `date_issued` order interleaved with the
+     hand-offs (a hand-off first at the same instant), so a later item exchange from the issuer is
+     a change of seller from the courier batch (rule 2), not a batch of the same lots again.
+     - With an item list, as rules 2b and 2c: per included type, the issuer's own not-yet-batched
+       lots bought by its `date_issued`, newest first, splitting a lot; the rest `unsourced` and
+       warned about.
+     - With an empty list (what ESI returns), the **candidates** are the issuer's own lots not yet
+       batched or hauled, bought at S (or S's system) in the 1 h before `date_issued`
+       (`courierLotWindowMinutes`); the **cluster** runs from the newest back until a gap of more
+       than 10 min between one buy and the next older (`courierLotGapMinutes`). The batch takes the
+       whole cluster, one item per type, only on an **exact fit**: Σ qty × packaged m³ over the
+       cluster equals the courier's `volume` within 0.01 m³ (`courierVolumeEpsilon`; a contract's
+       volume is exactly that sum). Whole cluster or nothing: no subsets, no near fits.
+     - No fit: nothing is taken, and the courier carries a warning: `courierNoFit` (cluster volume
+       against the courier's, the types) or `courierVolumeUnknown` (the courier has no volume, or
+       the ledger lacks the packaged volume of some cluster type: sync again).
+     - The collateral is carried on the batch for the eye (the results line shows it beside the buy
+       value) and never filters.
+     - A courier that batches nothing hauls nothing: it stays `unattributed`, its lots stay
+       unbatched, its cost is not counted. The old no-batch fallbacks (the oldest unhauled lots by
+       item type; all the issuer's unhauled lots at S) are gone.
+     - A courier that claims a hand-off batch is unchanged: its issuer's own lots at S stay
+       unbatched (Rocky, 2026-12-06: agreed).
+     - The cost lands on the courier batch's lots by buy value as for any batch; arrival is the
+       courier's completion; an outstanding or in-progress courier already forms the batch and
+       arrival waits.
    - A `failed` contract shows a banner; losses are out of scope.
 7. **Internal flows and hauler bonuses.** Ignore `player_donation` between L characters and the
    price of item-exchange contracts within L; their fees are haul cost on that batch's lots, split
@@ -719,7 +752,17 @@ the Phase 2 samples, cover:
 - batch → run mapping: the 7-day edge, two runs, an unplanned batch, a run with no batch yet
   (waiting state);
 - courier matching to batches; one courier split over two batches (by m3 until 2026-12-03, by
-  buy value since: decision 23); a courier with no batch, with and without an item list;
+  buy value since: decision 23);
+- courier batches (decision 24): a solo trip (buys, empty-list courier, sells: one batch of kind
+  `courier`, cost by buy value, arrival at completion); its run mapping (copied the day before,
+  and unplanned 8 days after); an item list (a split lot, an unsourced type); the 1 h window and
+  the 10 min gap (61 min out; 59 min in with a 9 min gap, out with 12); the exact fit (all three
+  lots; float noise 60.004 still fits; a courier volume of 50 forms no batch and warns
+  `courierNoFit`; a type with no packaged volume warns `courierVolumeUnknown`); a courier with no
+  candidate (unattributed, hauls nothing, the old fallbacks gone); the mixed case (a courier that
+  claims an Ivan → Grant hand-off leaves Grant's own lot unbatched); an outstanding then finished
+  courier; a dead courier; a change of seller out of a courier batch; two solo couriers back to
+  back; a lot bought at D or elsewhere (not a candidate);
 - hauler bonus matched by acceptor, inside and outside its dates; other donations; the toggle;
   internal flows ignored;
 - remaining in both views, days on market and projection, and the cross-check;
@@ -742,7 +785,9 @@ against the live samples, now binding:
    Confirmed by Rocky 2026-11-19 (decision 20); off, the sample shows a 1 B loss instead of +689 M.
 2. **Courier items** come back empty from ESI, so a courier with an empty list claims the
    unclaimed hand-offs issued at or before it at its start location whose summed `volume` best
-   fits its own (at most 1 % over; ties prefer the newest). All three live couriers matched.
+   fits its own (at most 1 % over; ties prefer the newest). All three live couriers matched. A
+   courier that claims no hand-off may form a courier batch of its own (decision 24); it no longer
+   falls back to hauling the oldest lots by type or all the issuer's lots at S.
 3. **Dead contracts** (deleted, cancelled, rejected, reversed) claim nothing: a dead courier's
    broker fee and lost deposit roll into the next live courier on the route, a deleted hand-off's
    broker fee into the issuer's next finished hand-off; with no successor the cost stays
@@ -1044,6 +1089,55 @@ Checked on the real ledger: the waterfall equals the totals strip to the cent. A
     the total per courier is unchanged, only its split between items moves. Accepted trade-off:
     lots of one type bought at different prices carry the same haul per unit (the collateral is a
     rounded total anyway).
+24. A courier with no hand-off is a batch (2026-12-06, `planning/2026-12-06-solo-courier-batch/`).
+    Rocky: "If I buy items in Jita with Max Isk, send them to Amarr via courier contract, and sell
+    the items in Amarr, will that get recognized as a batch (see results.html's batches
+    expandable) even though there is no item exchange contract?" It would not (a batch was only a
+    hand-off), though since mode already priced and matched the sales; run mode waited for ever.
+    "Yes, plan it." His answers shaped the rule:
+    - Window: everything he bought "within 1 hour before" the courier and has not shipped, and
+      "maybe also limit it to items bought within 10 minutes of the most recent candidate item
+      (since I always buy all the items in the batch at once or at least very close together in
+      time)": the 1 h window and the 10 min cluster of rule 6.
+    - A cross-check: "check if there is some other way to guess what was in the courier
+      contract... for example maybe we can get the total km3 and use that as a cross check /
+      filter"; "Volume fit seems like the right fix. It's possible I might buy something in Jita
+      and resell it there later (so never ship it) though I haven't yet".
+    - Stricter, in round three: "Let's make the rule stricter so the items remain unbatched unless
+      we have a clear match. If the cluster matches the courier's km3 exactly (or almost exactly
+      due to floating point encoding), else don't try to batch it because it's not a clear and
+      exact fit." Whole cluster or nothing; tolerance 0.01 m³ (ESI volumes have two decimals);
+      a courier that batches nothing hauls nothing.
+    - Mixed case (a seller who also buys at the source, whose courier claims a hand-off): his own
+      lots stay unbatched, "agreed". Outstanding and in-progress couriers form the batch: "yes".
+      The batch line wording: "yes" (UI ruling 2026-12-06).
+    - Measured on the Mac's ledger (Ivan buys, Grant ships; four hand-offs): a contract's `volume`
+      is exactly Σ qty × packaged m³ of its items on all four hand-offs (13.07,
+      108.12; 159.51 + 47 = 206.51 for the courier carrying two); the buys of one hand-off are
+      spread under 4 minutes (widest 3.9) and the last buy precedes the issue by at most 1.5
+      minutes, so the 1 h and 10 min bounds hold with room; collateral is the buy value rounded by
+      hand (0.92 to 1.03 of it), so it is shown and never filters.
+    - Ordering: couriers claim interleaved with hand-offs by `date_issued` (rule 6), not after
+      all of them, so a later item exchange from the solo seller finds the courier batch in
+      custody and is a change of seller (decision 22), not a second batch of the same lots.
+    - Decision 23 stands in its value split: a courier batch's cost still splits by buy value.
+      What returns is the plumbing it removed, and only as a matching input: packaged volumes
+      come back to the calc (`types`), never as a cost input, from the ledger at load (the sync
+      keeps `types.json`), so no page recomputes when a browser lookup lands and one load gives
+      one answer. Rocky: the plumbing part of 23 "was only to serve the split" and is mutable;
+      "it's your call". The ledger route was Claude's: a batch appearing or vanishing while
+      volumes load would make the batch list, run match and insights jump, and the names the pages
+      look up one by one come with the same route. Fallback if the sync step proves too heavy: the
+      browser's lazy lookups with the recompute restored; the rule is the same either way.
+    - Dry run on the same ledger, read-only, with the implementation: the volume identity holds on
+      all seven contracts with an item list (the deleted hand-off included); old and new calc give
+      an identical result on the real data (every courier there has a hand-off); with each
+      hand-off removed and its courier re-issued by the buyer, the two single-session couriers form
+      a courier batch of exactly the hand-off's lots, and the courier that carried two sessions
+      36 minutes apart is refused with `courierNoFit` (cluster 47 m³ against 206.51 m³), as
+      planned: a solo trip is one courier per buying session.
+    - Wording and insights: see docs/ui-decisions/2026-12-06--copy--a-courier-with-no-hand-off-is-a-batch.md;
+      `facts.batches` carries `kind: 'handoff' | 'courier'`.
 
 ### Still open
 

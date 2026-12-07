@@ -401,7 +401,7 @@
 			const info = result.runs.find(r => r.runId === run.id);
 			const copies = run.copyCount > 1 ? ` (copied ${run.copyCount} times, last ${ago(run.lastCopiedAt)})` : '';
 			html += `<div><strong>Run copied ${esc(stamp(run.copiedAt))}</strong>${esc(copies)} · ${esc(run.route.start)} ${ARROW} ${esc(run.route.end)} · ${(run.rows || []).length} types · plan: cost ${esc(fmtIsk(run.totals.costMil * 1e6))}, profit ${esc(fmtIsk(runProfit(run)))} over ${run.horizonDays} days</div>`;
-			if (info && info.waiting) html += '<div class="warnLine"><strong>Waiting for the hand-off contract.</strong> No hand-off from this run has been issued or synced yet, so the table shows the plan only.</div>';
+			if (info && info.waiting) html += '<div class="warnLine"><strong>Waiting for the hand-off or courier contract.</strong> No hand-off or courier from this run has been issued or synced yet, so the table shows the plan only.</div>';
 		} else if (v.isUnplanned) {
 			html += '<div class="muted">Unplanned batches: hand-offs with no export run copied in the 7 days before them. Summed from the per-sale records, so cross-check figures and days-to-clear comparisons are not shown.</div>';
 		}
@@ -417,10 +417,25 @@
 			const ms = Date.parse(w.date);
 			return Number.isFinite(ms) && ms >= edgeFrom && ms <= edgeTo;
 		};
+		// A courier warning is shown for what the view covers by the courier's date_issued, like the pool-edge ones.
+		const courierInView = (w) => {
+			const k = result.couriers.find(c => c.courierId === w.courierId);
+			return k ? edgeInView({ date: k.dateIssued }) : false;
+		};
 		const warns = result.warnings.filter(w => (w.kind === 'unsourced' && batchIds.has(w.batchId)) || w.kind === 'failedCourier'
+			|| ((w.kind === 'courierNoFit' || w.kind === 'courierVolumeUnknown') && courierInView(w))
 			|| ((w.kind === 'leftPool' || w.kind === 'enteredPool') && edgeInView(w)));
+		const m3Text = (v) => (Math.round(v * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 });
 		const warnText = (w) => {
 			if (w.kind === 'failedCourier') return `Courier contract ${w.courierId} failed; what it carried is a loss the page does not count.`;
+			if (w.kind === 'courierNoFit') {
+				return `Courier contract ${w.courierId} carried no recognised batch: the purchases made together just before it (within the hour, no gap over 10 minutes) come to ${m3Text(w.clusterVolume)} m\u00b3, the contract to ${m3Text(w.courierVolume)} m\u00b3 (types ${w.typeIds.map(nameOf).join(', ')}). Its lots stay unbatched and its cost is not counted.`;
+			}
+			if (w.kind === 'courierVolumeUnknown') {
+				return w.courierVolumeKnown
+					? `Courier contract ${w.courierId} could not be matched to purchases yet: the ledger lacks the packaged volume of ${w.typeIds.map(nameOf).join(', ')}. Sync again to fetch it; until then its lots stay unbatched and its cost is not counted.`
+					: `Courier contract ${w.courierId} carried no recognised batch: the contract has no volume to check the purchases against. Its lots stay unbatched and its cost is not counted.`;
+			}
 			if (w.kind === 'leftPool' || w.kind === 'enteredPool') {
 				// no item list fetched, or nothing included in it: "Its items" stands for the count
 				const lead = w.noItems || w.items.length === 0 ? 'Its items' : unitsText(w.items);
@@ -448,6 +463,15 @@
 			}
 			// one clause per change of seller, oldest first: the units, who now holds them, when, and the contract
 			const changes = b.sellerChanges.map(sc => ` \u00b7 seller changed: ${esc(unitsText(sc.items))} to ${names(sc.toId)} on ${esc(stamp(sc.at))} (contract ${sc.contractId})`).join('');
+			if (b.kind === 'courier') {
+				// no hand-off: the courier itself is the batch; its lots' buy value sits beside the collateral
+				const buy = result.facts.lots.filter(l => l.batchId === b.batchId).reduce((t, l) => t + l.qty * l.unitPrice, 0);
+				const money = isNum(b.collateral) ? `, collateral ${esc(fmtIsk(b.collateral))}${buy > 0 ? `, bought for ${esc(fmtIsk(buy))}` : ''}` : (buy > 0 ? `, bought for ${esc(fmtIsk(buy))}` : '');
+				const lead = k
+					? `Courier contract ${k.courierId} (${esc(COURIER_WORDS[k.status] || k.status)}, reward ${esc(fmtIsk(k.reward))}${k.bonus ? `, bonuses ${esc(fmtIsk(k.bonus))}` : ''})`
+					: `Courier contract ${b.batchId}`;
+				return `<li>${lead}, issued ${esc(stamp(b.dateIssued))}, ${names(b.issuerId)} bought and sells, ${b.items.length} types from purchases${money}${isNum(b.volume) ? `, ${esc(fmtQty(b.volume))} m\u00b3` : ''} \u00b7 no hand-off${changes}${plan}${under}</li>`;
+			}
 			return `<li>Hand-off (item exchange) contract ${b.batchId}, issued ${esc(stamp(b.dateIssued))}, ${names(b.issuerId)} ${ARROW} ${names(b.receiverId)}, ${b.items.length} types${isNum(b.volume) ? `, ${esc(fmtQty(b.volume))} m\u00b3` : ''} \u00b7 ${courier}${changes}${plan}${under}</li>`;
 		});
 		if (items.length > 0) {
@@ -486,7 +510,7 @@
 			const cc = v.crossCheck;
 			add('unattributed', esc(fmtIsk(cc.unattributed, true)), `journal flows in the window (market, tax, broker, contract, donation) minus what the rules attributed: ${fmtExact(cc.journalTotal)} − ${fmtExact(cc.attributedTotal)}`);
 		}
-		if (isNum(t.unbatchedLots)) add('unbatched lots', fmtQty(t.unbatchedLots), 'purchases in the window that no hand-off took: they stay out of this view, but what they sold is still counted in the sales');
+		if (isNum(t.unbatchedLots)) add('unbatched lots', fmtQty(t.unbatchedLots), 'purchases in the window that no hand-off or courier took: they stay out of this view, but what they sold is still counted in the sales');
 		if (isNum(t.unsourcedUnits)) add('unsourced units', fmtQty(t.unsourcedUnits), 'units in a hand-off contract with no matching purchase in the synced history');
 		if (isNum(t.sellerChanges) && t.sellerChanges > 0) add('seller changes', `${fmtQty(t.sellerChanges)}${t.sellerChangedUnits > 0 ? ` <span class="dim">(${fmtQty(t.sellerChangedUnits)} unit${t.sellerChangedUnits === 1 ? '' : 's'})</span>` : ''}`, 'item-exchange contracts that passed units of a batch from one linked seller to another; the batch, its run, cost and haul are unchanged, and the new seller\'s sales are counted with it');
 		if (isNum(t.otherDonations)) add('other donations', `${fmtQty(t.otherDonations)}${t.otherDonations > 0 ? ` <span class="dim">(${esc(fmtIsk(t.otherDonationsAmount))})</span>` : ''}`, 'donations to people who are not a courier\u2019s hauler: listed, never counted as cost');
@@ -516,7 +540,7 @@
 		if (!p.known) return `${books}\nNo stock snapshot yet to compare with.`;
 		const lines = [books, `Physically (last snapshot): at the source ${fmtQty(p.atSource)}, in transit ${fmtQty(p.inTransit)}, in the destination hangar ${fmtQty(p.atDest)}, listed ${fmtQty(p.listed)} = ${fmtQty(p.total)}.`];
 		if (r.remaining.mismatch) lines.push(`The two disagree (the books count every lot, exported or not: ${fmtQty(r.remaining.accountingTotal)}).`);
-		if (r.remaining.unbatchedQty > 0) lines.push(`${fmtQty(r.remaining.unbatchedQty)} of the books' units are in lots no hand-off took.`);
+		if (r.remaining.unbatchedQty > 0) lines.push(`${fmtQty(r.remaining.unbatchedQty)} of the books' units are in lots no hand-off or courier took.`);
 		return lines.join('\n');
 	};
 

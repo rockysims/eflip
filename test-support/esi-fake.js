@@ -73,6 +73,7 @@ const ROUTES = [
 	{ re: /^\/characters\/(\d+)\/skills$/, key: 'skills', ttl: 60, group: 'char-detail', limit: 600 },
 	{ re: /^\/characters\/(\d+)\/standings$/, key: 'standings', ttl: 3600, group: 'char-social', limit: 600 },
 	{ re: /^\/universe\/structures\/(\d+)$/, key: 'structure', ttl: 3600, group: null, owned: false },
+	{ re: /^\/universe\/types\/(\d+)$/, key: 'type', ttl: 86400, group: null, public: true },
 	{ re: /^\/markets\/(\d+)\/orders$/, key: 'marketOrders', ttl: 300, group: 'market-order', limit: 12000, paged: true, public: true },
 	{ re: /^\/markets\/(\d+)\/history$/, key: 'marketHistory', ttl: 86400, group: null, public: true },
 ];
@@ -80,12 +81,13 @@ const ROUTES = [
 const createFakeEsi = ({ now, pageSize = 1000, transactionsPageSize = 2500, errorLimitRemain = 100 }) => {
 	const characters = new Map();
 	const structures = new Map(); // id -> object | 'forbidden' | 'missing'
+	const types = new Map(); // id -> object | 'missing'; an id not set answers a made-up type
 	// orders and history: `${region}:${type}` -> rows; regionOrders: `${region}` -> every order of the
 	// region (what /markets/<region>/orders answers without a type_id, filtered by order_type)
 	const market = { orders: new Map(), history: new Map(), regionOrders: new Map() };
 	const calls = [];
 	const used = new Map(); // `${owner}|${group}` -> tokens used
-	const fake = { calls, structures, market, pageSize, transactionsPageSize, errorLimitRemain, respondWith: null, rateRemaining: null };
+	const fake = { calls, structures, types, market, pageSize, transactionsPageSize, errorLimitRemain, respondWith: null, rateRemaining: null };
 
 	fake.character = (id, data = {}) => {
 		if (!characters.has(Number(id))) {
@@ -197,6 +199,13 @@ const createFakeEsi = ({ now, pageSize = 1000, transactionsPageSize = 2500, erro
 				const slice = pageOf(rows, page, fake.pageSize);
 				body = slice.rows;
 				pages = slice.pages;
+				break;
+			}
+			case 'type': {
+				const typeId = Number(match[1]);
+				const entry = types.get(typeId);
+				if (entry === 'missing') return finish(json(404, { error: 'Type not found' }, { 'x-esi-error-limit-remain': String(fake.errorLimitRemain), 'x-esi-error-limit-reset': '30' }));
+				body = entry || { type_id: typeId, name: `Type ${typeId}`, group_id: 18, volume: 1, packaged_volume: 0.5, description: 'x' };
 				break;
 			}
 			case 'marketHistory': body = market.history.get(`${match[1]}:${call.query.type_id}`) || []; break;

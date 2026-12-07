@@ -1,6 +1,6 @@
 // Trade results accounting: turns the ledgers of the linked characters (wallet transactions and
 // journal, orders, contracts and their items, retained snapshots) into what an export really did:
-// lots, batches (the buyer's hand-offs) and changes of seller (a later hand-off passing units of a
+// lots, batches (the buyer's hand-offs, or a courier that claims no hand-off) and changes of seller (a later hand-off passing units of a
 // batch to another linked character: the batch keeps its lots, only who holds the units changes),
 // couriers, FIFO sells, realized profit per type, what is left, and an event-level fact table every
 // chart groups for itself (sells, fees, lots, changes of seller, relists). Pure: no network, no
@@ -31,6 +31,9 @@
 		bonusWindowHours: 48,     // a hauler bonus is dated from date_accepted to date_completed + this (rule 7)
 		runMaxAgeDays: 7,         // a batch belongs to a run copied at most this long before it
 		courierVolumeTolerance: 0.01, // a courier's volume may exceed its batches' summed volume by 1 %
+		courierLotWindowMinutes: 60,  // a courier batch's candidates were bought at most this long before the courier (rule 6)
+		courierLotGapMinutes: 10,     // ...and its cluster stops at the first gap longer than this between buys
+		courierVolumeEpsilon: 0.01,   // ...which must fit the courier's volume to within this many m3
 		netGmRefunds: true,       // a gm_cash_transfer of exactly a broker fee's amount voids that fee
 		gmRefundDays: 30          // ...when dated within this many days after it
 	});
@@ -199,10 +202,20 @@
 			runsIn: Array.isArray(input.runs) ? input.runs : [],
 			windowIn: input.window || {},
 			locationsIn: input.locations || {},
+			m3: new Map(),
 			txs: [], journal: [], contracts: new Map(), items: new Map(),
 			snapshots: new Map(), openOrders: [], historyOrders: [],
 			warnings: []
 		};
+		// Packaged volumes, only to check a courier batch's inferred contents against the courier's
+		// volume (rule 6); never a cost input (decision 23).
+		const types = input.types && typeof input.types === 'object' ? input.types : {};
+		for (const key of Object.keys(types)) {
+			const rec = types[key];
+			const typeId = Number(key);
+			const m3 = rec ? rec.packagedVolume : undefined;
+			if (Number.isFinite(typeId) && typeof m3 === 'number' && Number.isFinite(m3) && m3 > 0) ctx.m3.set(typeId, m3);
+		}
 		const seenTx = new Set();
 		const seenRow = new Set();
 		for (const id of ids) {
@@ -633,81 +646,91 @@
 	// is only a batch; one whose item list was never fetched or is empty is a batch with no items.
 	// Custody ignores sales: FIFO runs later and is pooled, so "held" means received and not passed
 	// on, never "unsold". A deleted hand-off never happened.
+	// Couriers claim their batches here too (rule 6, claimCourier), interleaved with the hand-offs in
+	// date_issued order (a hand-off first on the same instant), because a courier that claims no
+	// hand-off forms a courier batch, and a later hand-off from its issuer must find that batch's
+	// units in custody (a change of seller) rather than make a batch of the same lots again.
+	const handoffBatch = (ctx, c) => {
+		const issuedMs = toMs(c.date_issued);
+		const completedMs = toMs(c.date_completed);
+		const issuer = c.issuer_id;
+		const receiver = receiverOf(ctx, c);
+		const itemList = ctx.items.get(c.contract_id);
+		const qtyByType = includedQty(itemList);
+		const moved = []; // [{typeId, qty, from: [{batchId, qty}]}]
+		const kept = [];  // the batch part's items
+		const movedByBatch = new Map(); // batchId -> [{typeId, qty}]
+		for (const [typeId, qty] of qtyByType) {
+			let need = qty;
+			const from = [];
+			const held = ctx.batches
+				.map(b => ({ b, it: b.items.find(it => it.typeId === typeId) }))
+				.filter(x => x.it && (x.it.holders.get(issuer) || 0) > 0)
+				.sort((x, y) => y.b.issuedMs - x.b.issuedMs || y.b.batchId - x.b.batchId);
+			for (const { b, it } of held) {
+				if (need <= 0) break;
+				const take = Math.min(it.holders.get(issuer), need);
+				moveHeld(it.holders, issuer, receiver, take);
+				from.push({ batchId: b.batchId, qty: take });
+				if (!movedByBatch.has(b.batchId)) movedByBatch.set(b.batchId, []);
+				movedByBatch.get(b.batchId).push({ typeId, qty: take });
+				need -= take;
+			}
+			if (from.length > 0) moved.push({ typeId, qty: qty - need, from });
+			if (need <= 0 && from.length > 0) continue;
+			const rest = need;
+			const candidates = ctx.lots.filter(l => l.typeId === typeId && l.batchId === null && l.characterId === issuer && l.ms <= issuedMs)
+				.sort((a, b) => cmpLot(b, a));
+			for (const lot of candidates) {
+				if (need <= 0) break;
+				if (lot.qty > need) splitLot(ctx, lot, need);
+				lot.batchId = c.contract_id;
+				need -= lot.qty;
+			}
+			kept.push({
+				typeId, qty: rest, sourcedQty: rest - need, unsourcedQty: need, unplanned: false,
+				holders: new Map(rest > 0 ? [[receiver, rest]] : [])
+			});
+		}
+		const makesBatch = kept.length > 0 || moved.length === 0;
+		if (moved.length > 0) {
+			const change = {
+				contractId: c.contract_id, contract: c, issuerId: issuer, receiverId: receiver,
+				issuedMs, completedMs, items: moved, cost: 0, rolledIn: 0,
+				batchId: makesBatch ? c.contract_id : null
+			};
+			ctx.sellerChanges.push(change);
+			ctx.sellerChangeById.set(change.contractId, change);
+			for (const [batchId, items] of movedByBatch) {
+				ctx.batchById.get(batchId).sellerChanges.push({
+					contractId: c.contract_id, toId: receiver, atMs: completedMs !== null ? completedMs : issuedMs, items
+				});
+			}
+		}
+		if (!makesBatch) return;
+		const batch = {
+			batchId: c.contract_id, kind: 'handoff', contract: c, issuedMs, completedMs, issuerId: issuer, receiverId: receiver,
+			locationId: c.start_location_id !== undefined ? c.start_location_id : (c.end_location_id !== undefined ? c.end_location_id : null),
+			volume: typeof c.volume === 'number' ? c.volume : null, collateral: null,
+			items: kept, unsourcedQty: sum(kept, it => it.unsourcedQty), runId: null, courierId: null,
+			handoffCost: 0, rolledIn: 0, est: false, noItems: itemList === undefined, sellerChanges: []
+		};
+		ctx.batches.push(batch);
+		ctx.batchById.set(batch.batchId, batch);
+	};
+
 	const buildBatches = (ctx) => {
 		ctx.handoffs = [...ctx.contracts.values()].filter(c => isHandoff(ctx, c)).sort(cmpIssued);
 		ctx.batches = [];
 		ctx.batchById = new Map();
 		ctx.sellerChanges = [];
 		ctx.sellerChangeById = new Map();
-		for (const c of ctx.handoffs) {
-			if (!isFinished(c.status)) continue;
-			const issuedMs = toMs(c.date_issued);
-			const completedMs = toMs(c.date_completed);
-			const issuer = c.issuer_id;
-			const receiver = receiverOf(ctx, c);
-			const itemList = ctx.items.get(c.contract_id);
-			const qtyByType = includedQty(itemList);
-			const moved = []; // [{typeId, qty, from: [{batchId, qty}]}]
-			const kept = [];  // the batch part's items
-			const movedByBatch = new Map(); // batchId -> [{typeId, qty}]
-			for (const [typeId, qty] of qtyByType) {
-				let need = qty;
-				const from = [];
-				const held = ctx.batches
-					.map(b => ({ b, it: b.items.find(it => it.typeId === typeId) }))
-					.filter(x => x.it && (x.it.holders.get(issuer) || 0) > 0)
-					.sort((x, y) => y.b.issuedMs - x.b.issuedMs || y.b.batchId - x.b.batchId);
-				for (const { b, it } of held) {
-					if (need <= 0) break;
-					const take = Math.min(it.holders.get(issuer), need);
-					moveHeld(it.holders, issuer, receiver, take);
-					from.push({ batchId: b.batchId, qty: take });
-					if (!movedByBatch.has(b.batchId)) movedByBatch.set(b.batchId, []);
-					movedByBatch.get(b.batchId).push({ typeId, qty: take });
-					need -= take;
-				}
-				if (from.length > 0) moved.push({ typeId, qty: qty - need, from });
-				if (need <= 0 && from.length > 0) continue;
-				const rest = need;
-				const candidates = ctx.lots.filter(l => l.typeId === typeId && l.batchId === null && l.characterId === issuer && l.ms <= issuedMs)
-					.sort((a, b) => cmpLot(b, a));
-				for (const lot of candidates) {
-					if (need <= 0) break;
-					if (lot.qty > need) splitLot(ctx, lot, need);
-					lot.batchId = c.contract_id;
-					need -= lot.qty;
-				}
-				kept.push({
-					typeId, qty: rest, sourcedQty: rest - need, unsourcedQty: need, unplanned: false,
-					holders: new Map(rest > 0 ? [[receiver, rest]] : [])
-				});
-			}
-			const makesBatch = kept.length > 0 || moved.length === 0;
-			if (moved.length > 0) {
-				const change = {
-					contractId: c.contract_id, contract: c, issuerId: issuer, receiverId: receiver,
-					issuedMs, completedMs, items: moved, cost: 0, rolledIn: 0,
-					batchId: makesBatch ? c.contract_id : null
-				};
-				ctx.sellerChanges.push(change);
-				ctx.sellerChangeById.set(change.contractId, change);
-				for (const [batchId, items] of movedByBatch) {
-					ctx.batchById.get(batchId).sellerChanges.push({
-						contractId: c.contract_id, toId: receiver, atMs: completedMs !== null ? completedMs : issuedMs, items
-					});
-				}
-			}
-			if (!makesBatch) continue;
-			const batch = {
-				batchId: c.contract_id, contract: c, issuedMs, completedMs, issuerId: issuer, receiverId: receiver,
-				locationId: c.start_location_id !== undefined ? c.start_location_id : (c.end_location_id !== undefined ? c.end_location_id : null),
-				volume: typeof c.volume === 'number' ? c.volume : null,
-				items: kept, unsourcedQty: sum(kept, it => it.unsourcedQty), runId: null, courierId: null,
-				handoffCost: 0, rolledIn: 0, est: false, noItems: itemList === undefined, sellerChanges: []
-			};
-			ctx.batches.push(batch);
-			ctx.batchById.set(batch.batchId, batch);
-		}
+		const events = [
+			...ctx.handoffs.filter(c => isFinished(c.status)).map(c => ({ ms: toMs(c.date_issued) || 0, order: 0, id: c.contract_id, run: () => handoffBatch(ctx, c) })),
+			...ctx.couriers.filter(k => !isDead(k.status)).map(k => ({ ms: k.issuedMs || 0, order: 1, id: k.courierId, run: () => claimCourier(ctx, k) }))
+		].sort((a, b) => a.ms - b.ms || a.order - b.order || a.id - b.id);
+		ctx.claimed = new Set();
+		for (const e of events) e.run();
 	};
 
 	// Plan decision 5 (decision 22): a finished item exchange that crosses the edge of the linked
@@ -909,29 +932,18 @@
 
 	// Rule 6. Couriers issued by L from S (or its system) to D (or its system), in date_issued order.
 	// A dead courier (deleted, cancelled, ...) carried nothing; its cost (broker fee and lost
-	// deposit) rolls into the next live courier on the route. A live courier claims batches:
-	// - with an item list, each unclaimed batch issued at or before it whose types overlap its items;
-	// - with an empty item list (every courier in the 2026-11-19 sample came back empty), the
-	//   unclaimed batches issued at or before it at its start location whose summed contract volume
-	//   best fits its own volume.
-	// Its cost (+ rolled-in, + bonuses when counted) is split by buy value over its items, else over
-	// its batches' items (the hauler's reward is a share of the collateral, i.e. of the goods' value).
-	// With no batch: the oldest unhauled lots of each item type bought before it, or, with no item
-	// list either, the issuer's unhauled lots at S, by buy value.
-	const buildCouriers = (ctx) => {
-		const { opt } = ctx;
+	// deposit) rolls into the next live courier on the route.
+	const indexCouriers = (ctx) => {
 		const list = [...ctx.contracts.values()]
 			.filter(c => c.type === 'courier' && ctx.L.has(c.issuer_id) && ctx.nearS(c.start_location_id) && ctx.nearD(c.end_location_id))
 			.sort(cmpIssued);
-		const bonusBy = groupBy(ctx.bonuses, b => b.courierId);
 		ctx.couriers = list.map(c => {
 			const { cost, rows } = contractCost(ctx, c);
-			const bonuses = bonusBy.get(c.contract_id) || [];
 			return {
 				courierId: c.contract_id, contract: c, status: c.status, issuedMs: toMs(c.date_issued),
 				acceptedMs: toMs(c.date_accepted), completedMs: toMs(c.date_completed),
 				volume: typeof c.volume === 'number' ? c.volume : null,
-				contractCost: cost, rows, bonus: sum(bonuses, b => b.amount), bonusRows: bonuses.map(b => b.row),
+				contractCost: cost, rows, bonus: 0, bonusRows: [],
 				rolledIn: 0, rolledFrom: [], rolledInto: null, totalCost: 0,
 				batchIds: [], itemSource: 'none', carriedQty: new Map(), unattributed: false, est: false
 			};
@@ -947,66 +959,158 @@
 			}
 			for (const j of k.rows) ctx.feeInfo.set(rowKey(j), { kind: 'deletedCourier', contractId: k.courierId, courierId: next ? next.courierId : null, unattributed: !next });
 		}
-		const claimed = new Set();
+	};
+
+	// Rule 6, claiming (run from buildBatches, in date_issued order with the hand-offs). A live
+	// courier claims hand-off batches:
+	// - with an item list, each unclaimed batch issued at or before it whose types overlap its items;
+	// - with an empty item list (every courier in the 2026-11-19 sample came back empty), the
+	//   unclaimed batches issued at or before it at its start location whose summed contract volume
+	//   best fits its own volume.
+	// A courier that claims none forms a courier batch (courierBatch) under its own id, or nothing.
+	const claimCourier = (ctx, k) => {
+		const { opt, claimed } = ctx;
+		const c = k.contract;
+		const itemList = ctx.items.get(k.courierId);
+		const items = (itemList || []).filter(i => i.is_included === true);
+		const itemQty = includedQty(items);
+		const unclaimed = ctx.batches.filter(b => !claimed.has(b.batchId) && b.issuedMs <= k.issuedMs);
+		let batches;
+		if (items.length > 0) {
+			batches = unclaimed.filter(b => b.items.some(it => itemQty.has(it.typeId)));
+		} else {
+			const atStart = unclaimed.filter(b => b.locationId === null || c.start_location_id === undefined || b.locationId === c.start_location_id)
+				.sort((a, b) => b.issuedMs - a.issuedMs || b.batchId - a.batchId);
+			const volumesKnown = k.volume !== null && atStart.every(b => b.volume !== null);
+			batches = volumesKnown ? pickBatchesByVolume(atStart, k.volume, opt.courierVolumeTolerance) : atStart;
+			batches.sort((a, b) => a.issuedMs - b.issuedMs || a.batchId - b.batchId);
+		}
+		if (batches.length > 0) {
+			for (const b of batches) {
+				claimed.add(b.batchId);
+				b.courierId = k.courierId;
+				k.batchIds.push(b.batchId);
+			}
+			const batchQty = new Map();
+			for (const b of batches) for (const it of b.items) addTo(batchQty, it.typeId, it.qty);
+			k.itemSource = items.length > 0 ? 'items' : 'batches';
+			k.carriedQty = items.length > 0 ? itemQty : batchQty;
+			return;
+		}
+		const batch = courierBatch(ctx, k, items.length > 0 ? itemQty : null, itemList);
+		if (batch === null) return;
+		claimed.add(batch.batchId);
+		k.batchIds = [batch.batchId];
+		k.itemSource = items.length > 0 ? 'items' : 'cluster';
+		k.carriedQty = new Map(batch.items.map(it => [it.typeId, it.qty]));
+	};
+
+	// Rule 6 (plan 2026-12-06): a live courier on the route that claimed no hand-off batch holds
+	// what its issuer bought for it, a courier batch under its own contract id, issuer = receiver.
+	// - With an item list (itemQty), per type: the issuer's own not-yet-batched lots bought by its
+	//   date_issued, newest first, splitting the last; the rest unsourced (as rule 2b and 2c).
+	// - With none (what ESI returns), the cluster: the issuer's own not-yet-batched, not-yet-hauled
+	//   lots at S (or S's system) bought in the courierLotWindowMinutes before it, from the newest
+	//   back until a gap of more than courierLotGapMinutes between one buy and the next older one;
+	//   taken whole, one item per type, only when its summed packaged volume equals the courier's
+	//   volume within courierVolumeEpsilon. No volume to check (courier or a type): nothing, warning
+	//   courierVolumeUnknown; no fit: nothing, warning courierNoFit. Never a subset, never a near fit.
+	// Returns the batch, or null when nothing was taken (the courier then hauls nothing).
+	const courierBatch = (ctx, k, itemQty, itemList) => {
+		const { opt } = ctx;
+		const issuer = k.contract.issuer_id;
+		const items = [];
+		if (itemQty !== null) {
+			let taken = 0;
+			for (const [typeId, qty] of itemQty) {
+				let need = qty;
+				const candidates = ctx.lots.filter(l => l.typeId === typeId && l.batchId === null && l.characterId === issuer && l.ms <= k.issuedMs)
+					.sort((a, b) => cmpLot(b, a));
+				for (const lot of candidates) {
+					if (need <= 0) break;
+					if (lot.qty > need) splitLot(ctx, lot, need);
+					lot.batchId = k.courierId;
+					need -= lot.qty;
+					taken += 1;
+				}
+				items.push({
+					typeId, qty, sourcedQty: qty - need, unsourcedQty: need, unplanned: false,
+					holders: new Map(qty > 0 ? [[issuer, qty]] : [])
+				});
+			}
+			if (taken === 0) return null;
+		} else {
+			const windowMs = opt.courierLotWindowMinutes * 60000;
+			const gapMs = opt.courierLotGapMinutes * 60000;
+			const candidates = ctx.lots.filter(l => l.characterId === issuer && l.batchId === null && l.courierId === null && ctx.nearS(l.locationId)
+				&& l.ms <= k.issuedMs && l.ms > k.issuedMs - windowMs)
+				.sort((a, b) => cmpLot(b, a));
+			const cluster = [];
+			for (const lot of candidates) {
+				if (cluster.length > 0 && cluster[cluster.length - 1].ms - lot.ms > gapMs) break;
+				cluster.push(lot);
+			}
+			if (cluster.length === 0) return null;
+			const typeIds = [...new Set(cluster.map(l => l.typeId))].sort((a, b) => a - b);
+			const unknown = typeIds.filter(t => !ctx.m3.has(t));
+			if (k.volume === null || unknown.length > 0) {
+				ctx.warnings.push({ kind: 'courierVolumeUnknown', courierId: k.courierId, courierVolumeKnown: k.volume !== null, typeIds: unknown });
+				return null;
+			}
+			const clusterVolume = sum(cluster, l => l.qty * ctx.m3.get(l.typeId));
+			if (Math.abs(clusterVolume - k.volume) > opt.courierVolumeEpsilon) {
+				ctx.warnings.push({
+					kind: 'courierNoFit', courierId: k.courierId, clusterVolume, courierVolume: k.volume,
+					typeIds, lotIds: cluster.map(l => l.lotId)
+				});
+				return null;
+			}
+			const qtyByType = new Map();
+			for (const lot of cluster) {
+				lot.batchId = k.courierId;
+				addTo(qtyByType, lot.typeId, lot.qty);
+			}
+			for (const typeId of typeIds) {
+				const qty = qtyByType.get(typeId);
+				items.push({ typeId, qty, sourcedQty: qty, unsourcedQty: 0, unplanned: false, holders: new Map([[issuer, qty]]) });
+			}
+		}
+		const c = k.contract;
+		const batch = {
+			batchId: k.courierId, kind: 'courier', contract: c, issuedMs: k.issuedMs, completedMs: k.completedMs,
+			issuerId: issuer, receiverId: issuer,
+			locationId: c.start_location_id !== undefined && c.start_location_id !== null ? c.start_location_id : null,
+			volume: k.volume, collateral: num(c.collateral),
+			items, unsourcedQty: sum(items, it => it.unsourcedQty), runId: null, courierId: k.courierId,
+			handoffCost: 0, rolledIn: 0, est: false, noItems: itemList === undefined, sellerChanges: []
+		};
+		ctx.batches.push(batch);
+		ctx.batchById.set(batch.batchId, batch);
+		return batch;
+	};
+
+	// Rule 6, cost. A live courier's cost (+ rolled-in, + bonuses when counted) is split by buy value
+	// over its items, else over its batches' items (the hauler's reward is a share of the collateral,
+	// i.e. of the goods' value), and lands on the lots of the batches it claimed or formed; their
+	// arrival is its completion. A courier with no batch hauls nothing and is unattributed.
+	const buildCouriers = (ctx) => {
+		const { opt } = ctx;
+		const bonusBy = groupBy(ctx.bonuses, b => b.courierId);
+		for (const k of ctx.couriers) {
+			const bonuses = bonusBy.get(k.courierId) || [];
+			k.bonus = sum(bonuses, b => b.amount);
+			k.bonusRows = bonuses.map(b => b.row);
+		}
 		for (const k of ctx.couriers) {
 			if (isDead(k.status)) continue;
-			const c = k.contract;
 			k.totalCost = k.contractCost + k.rolledIn + (opt.countHaulerBonuses ? k.bonus : 0);
-			const items = (ctx.items.get(k.courierId) || []).filter(i => i.is_included === true);
-			const itemQty = includedQty(items);
-			const unclaimed = ctx.batches.filter(b => !claimed.has(b.batchId) && b.issuedMs <= k.issuedMs);
-			let batches;
-			if (items.length > 0) {
-				batches = unclaimed.filter(b => b.items.some(it => itemQty.has(it.typeId)));
-			} else {
-				const atStart = unclaimed.filter(b => b.locationId === null || c.start_location_id === undefined || b.locationId === c.start_location_id)
-					.sort((a, b) => b.issuedMs - a.issuedMs || b.batchId - a.batchId);
-				const volumesKnown = k.volume !== null && atStart.every(b => b.volume !== null);
-				batches = volumesKnown ? pickBatchesByVolume(atStart, k.volume, opt.courierVolumeTolerance) : atStart;
-				batches.sort((a, b) => a.issuedMs - b.issuedMs || a.batchId - b.batchId);
-			}
-			const arrive = (lot) => {
-				lot.courierId = k.courierId;
-				if (isFinished(k.status)) lot.arrivedMs = k.completedMs !== null ? k.completedMs : k.issuedMs;
-			};
-			let carried = [];
-			if (batches.length > 0) {
-				for (const b of batches) {
-					claimed.add(b.batchId);
-					b.courierId = k.courierId;
-					k.batchIds.push(b.batchId);
-				}
-				const batchQty = new Map();
-				for (const b of batches) for (const it of b.items) addTo(batchQty, it.typeId, it.qty);
-				k.itemSource = items.length > 0 ? 'items' : 'batches';
-				k.carriedQty = items.length > 0 ? itemQty : batchQty;
-				const ids = new Set(k.batchIds);
-				carried = ctx.lots.filter(l => ids.has(l.batchId));
-			} else if (items.length > 0) {
-				k.itemSource = 'items';
-				k.carriedQty = itemQty;
-				for (const [typeId, qty] of itemQty) {
-					let need = qty;
-					const candidates = ctx.lots.filter(l => l.typeId === typeId && l.courierId === null && l.ms <= k.issuedMs);
-					for (const lot of candidates) {
-						if (need <= 0) break;
-						if (lot.qty > need) splitLot(ctx, lot, need);
-						lot.courierId = k.courierId; // claimed now so the next type's loop cannot reuse it
-						carried.push(lot);
-						need -= lot.qty;
-					}
-				}
-			} else {
-				carried = ctx.lots.filter(l => l.courierId === null && l.characterId === c.issuer_id && ctx.nearS(l.locationId) && l.ms <= k.issuedMs);
-				k.itemSource = carried.length > 0 ? 'lots' : 'none';
-				const lotQty = new Map();
-				for (const lot of carried) addTo(lotQty, lot.typeId, lot.qty);
-				k.carriedQty = lotQty;
-			}
+			const ids = new Set(k.batchIds);
+			const carried = ctx.lots.filter(l => ids.has(l.batchId));
 			const { perUnit, est } = perUnitByValue(k.totalCost, k.carriedQty, carried);
 			k.est = est;
 			for (const lot of carried) {
-				arrive(lot);
+				lot.courierId = k.courierId;
+				if (isFinished(k.status)) lot.arrivedMs = k.completedMs !== null ? k.completedMs : k.issuedMs;
 				addHaul(lot, perUnit.get(lot.typeId) || 0, 'courier', k.courierId);
 				if (k.est) lot.est = true;
 			}
@@ -1542,10 +1646,12 @@
 		return out;
 	};
 
+	// kind: 'handoff' (an item exchange between linked characters, rule 2) or 'courier' (a courier that
+	// claimed no hand-off, rule 6: issuer = receiver, collateral shown beside the buy value, never a filter).
 	// items[].holders: who holds the item's units now (custody, decision 22), by character id.
 	// sellerChanges: the later hand-offs that moved units of this batch to another character.
 	const batchOut = (b) => ({
-		batchId: b.batchId, issuerId: b.issuerId, receiverId: b.receiverId,
+		batchId: b.batchId, kind: b.kind, issuerId: b.issuerId, receiverId: b.receiverId, collateral: b.collateral,
 		dateIssued: iso(b.issuedMs), dateCompleted: iso(b.completedMs), locationId: b.locationId, volume: b.volume,
 		runId: b.runId, courierId: b.courierId, handoffCost: b.handoffCost, rolledIn: b.rolledIn,
 		items: b.items.map(it => ({
@@ -1662,6 +1768,10 @@
 	//   locations: {<locationId>: {systemId?, regionId?}} (optional; orders supply regions too)
 	//   runs: persisted export runs (Comparison 1);
 	//   market: {<typeId>: best destination sell price | {bestSell}}
+	//   types: {<typeId>: {typeId, name, packagedVolume, volume, groupId, fetchedAt}} (optional; the
+	//     ledger's types.json). Only packagedVolume (a finite number > 0; anything else is unknown) is
+	//     read, to check a courier batch's inferred contents against the courier's volume (rule 6).
+	//     Never a cost input: costs split by buy value (decision 23).
 	//   window: {since?, until?} or {runId}; options: overrides for defaultOptions; now (required).
 	const compute = (input = {}) => {
 		const ctx = normalize(input);
@@ -1673,7 +1783,8 @@
 		matchBrokerFees(ctx);
 		buildLots(ctx);
 		assignBuyOrderFees(ctx);
-		buildBatches(ctx);
+		indexCouriers(ctx);
+		buildBatches(ctx); // hand-off batches, couriers claiming them, courier batches
 		poolEdgeWarnings(ctx);
 		mapBatchesToRuns(ctx);
 		attributeHandoffs(ctx);

@@ -28,8 +28,9 @@ const ELSEWHERE = 60011866;
 const S_REGION_STATION = 60003001; // another station in the source region
 const REGION_S = 10000002;
 const REGION_D = 10000043;
-// Types, with packaged m3: they only size the hand-off contracts' volume (couriers are matched to
-// batches by contract volume); a courier's cost is split by buy value, never by m3.
+// Types, with packaged m3: they size the hand-off contracts' volume (couriers are matched to batches
+// by contract volume) and check a courier batch's cluster against its courier's volume (f.types);
+// a courier's cost is split by buy value, never by m3.
 const T1 = 501;
 const T2 = 502;
 const T3 = 503;
@@ -180,7 +181,10 @@ const makeFixture = ({ extraLinked = [] } = {}) => {
 		rows: rows.map(([typeId, qty, extra = {}]) => ({ typeId, name: `type ${typeId}`, m3: M3[typeId], qty, factor: 1, recommended: qty, ...extra })),
 		totals: { costMil: 0, revenueMil: 0, profitMil: 0, km3: 0 }, lastCopiedAt: copiedAt, copyCount: 1, context: {}
 	});
-	f.compute = (extra = {}) => compute({ characterIds: [BUYER, SELLER, ...extraLinked], ledgers, route: ROUTE, now: NOW, ...extra });
+	// The ledger's types.json as /api/ledger returns it, from the M3 table; `drop` leaves types out.
+	f.types = ({ drop = [] } = {}) => Object.fromEntries(Object.entries(M3).filter(([typeId]) => !drop.includes(Number(typeId)))
+		.map(([typeId, m3]) => [typeId, { typeId: Number(typeId), name: `type ${typeId}`, packagedVolume: m3, volume: m3, groupId: 1, fetchedAt: NOW }]));
+	f.compute = (extra = {}) => compute({ characterIds: [BUYER, SELLER, ...extraLinked], ledgers, route: ROUTE, now: NOW, types: f.types(), ...extra });
 	return f;
 };
 
@@ -1156,42 +1160,6 @@ test('the "count hauler bonuses" toggle keeps the bonus off the courier cost', (
 	assert.equal(r.otherDonations.length, 0, 'still a bonus, just not counted');
 });
 
-test('a courier with no batch but an item list hauls the oldest unhauled lots of each item type', () => {
-	const f = makeFixture();
-	const a = f.buy(BUYER, { type: T1, qty: 5, price: 100, date: at('11-01T00:00:00') });
-	const b = f.buy(BUYER, { type: T1, qty: 5, price: 110, date: at('11-02T00:00:00') });
-	const c = f.buy(BUYER, { type: T1, qty: 4, price: 120, date: at('11-04T00:00:00') });
-	const k = f.courier({ issuer: BUYER, issued: at('11-03T00:00:00'), accepted: at('11-03T00:10:00'), completed: at('11-03T06:00:00'), reward: 60000, brokerFee: 10000, items: [[T1, 7]], volume: 7 });
-	const r = f.compute();
-	const out = r.couriers[0];
-	assert.equal(out.courierId, k.contract_id);
-	assert.equal(out.itemSource, 'items');
-	assert.deepEqual(out.carried, [{ typeId: T1, qty: 7 }]);
-	// One type bought at two prices (a at 100, b at 110): the haul is the same per unit.
-	approx(lotOf(r, a.transaction_id).haulPerUnit, 10000);
-	assert.equal(lotOf(r, b.transaction_id).qty, 2);
-	approx(lotOf(r, b.transaction_id).haulPerUnit, 10000);
-	assert.equal(lotOf(r, `${b.transaction_id}.2`).qty, 3);
-	assert.equal(lotOf(r, `${b.transaction_id}.2`).courierId, null);
-	assert.equal(lotOf(r, c.transaction_id).courierId, null, 'bought after the courier');
-});
-
-test('a courier with no batch and no item list spreads by buy value over the issuer\'s unhauled lots at the source', () => {
-	const f = makeFixture();
-	const a = f.buy(BUYER, { type: T1, qty: 2, price: 100, date: at('11-01T00:00:00') });
-	const b = f.buy(BUYER, { type: T2, qty: 1, price: 1000, date: at('11-01T00:00:00') });
-	const away = f.buy(BUYER, { type: T1, qty: 3, price: 100, date: at('11-01T00:00:00'), loc: ELSEWHERE });
-	const otherChar = f.buy(SELLER, { type: T1, qty: 1, price: 100, date: at('11-01T00:00:00') });
-	f.courier({ issuer: BUYER, issued: at('11-02T00:00:00'), accepted: at('11-02T00:10:00'), completed: at('11-02T06:00:00'), reward: 12000, brokerFee: 0, deposit: 0, volume: 12 });
-	const r = f.compute();
-	assert.equal(r.couriers[0].itemSource, 'lots');
-	// 2 x 100 + 1 x 1000 = 1200 of goods for 12000 ISK: 100/1200 of it per T1 unit, 1000/1200 per T2 unit.
-	approx(lotOf(r, a.transaction_id).haulPerUnit, 1000);
-	approx(lotOf(r, b.transaction_id).haulPerUnit, 10000);
-	assert.equal(lotOf(r, away.transaction_id).courierId, null);
-	assert.equal(lotOf(r, otherChar.transaction_id).courierId, null);
-});
-
 test('in-progress and failed couriers: the deposit is pending, nothing has arrived, a failed courier warns', () => {
 	const f = makeFixture();
 	const lot = f.buy(BUYER, { type: T1, qty: 4, price: 100, date: at('11-01T00:00:00') });
@@ -1210,6 +1178,285 @@ test('in-progress and failed couriers: the deposit is pending, nothing has arriv
 	assert.equal(typeRow(r, T1).remaining.physical.inTransit, 4);
 	assert.deepEqual(r.warnings.filter(w => w.kind === 'failedCourier').map(w => w.courierId), [failed.contract_id]);
 	assert.equal(lotOf(r, lot2.transaction_id).arrivedAt, null);
+});
+
+//--- courier batches (rule 6, plan 2026-12-06): a courier that claims no hand-off
+
+// One character buys at the source and couriers the goods himself, with no hand-off: 10 x T1 at
+// 100 and 5 x T2 at 1000 within 3 minutes, a courier 2 minutes later with an empty item list and
+// their packaged volume (10 x 1 + 5 x 10 = 60 m3), the goods sold at the destination.
+const soloTrip = (f, { who = SELLER, day = '11-10', status = 'finished', volume = 10 * M3[T1] + 5 * M3[T2], items = [], sell = true } = {}) => {
+	const t1 = f.buy(who, { type: T1, qty: 10, price: 100, date: at(`${day}T10:00:00`) });
+	const t2 = f.buy(who, { type: T2, qty: 5, price: 1000, date: at(`${day}T10:03:00`) });
+	const finished = status === 'finished';
+	const k = f.courier({
+		issuer: who, issued: at(`${day}T10:05:00`), accepted: status === 'outstanding' ? undefined : at(`${day}T10:10:00`),
+		completed: finished ? at(`${day}T14:00:00`) : undefined, status, volume, items, reward: 6000, brokerFee: 0, deposit: 0
+	});
+	if (sell) {
+		f.sell(who, { type: T1, qty: 10, price: 300, date: at(`${day}T18:00:00`) });
+		f.sell(who, { type: T2, qty: 5, price: 3000, date: at(`${day}T18:00:00`) });
+	}
+	return { t1, t2, k };
+};
+const courierWarnings = (r) => r.warnings.filter(w => w.kind === 'courierNoFit' || w.kind === 'courierVolumeUnknown');
+
+test('a solo trip: a courier with no hand-off and an empty item list forms a courier batch of the cluster that fits its volume', () => {
+	const f = makeFixture();
+	const x = soloTrip(f);
+	const r = f.compute();
+	assert.equal(r.batches.length, 1);
+	const b = r.batches[0];
+	assert.deepEqual([b.batchId, b.kind, b.issuerId, b.receiverId, b.courierId, b.volume, b.collateral, b.locationId, b.handoffCost, b.noItems],
+		[x.k.contract_id, 'courier', SELLER, SELLER, x.k.contract_id, 60, 50000000, S, 0, false]);
+	assert.equal(b.dateIssued, at('11-10T10:05:00'));
+	assert.deepEqual(b.items.map(it => [it.typeId, it.qty, it.sourcedQty, it.unsourcedQty, it.holders]),
+		[[T1, 10, 10, 0, [{ characterId: SELLER, qty: 10 }]], [T2, 5, 5, 0, [{ characterId: SELLER, qty: 5 }]]]);
+	const out = r.couriers[0];
+	assert.deepEqual([out.batchIds, out.itemSource, out.unattributed, out.carried],
+		[[x.k.contract_id], 'cluster', false, [{ typeId: T1, qty: 10 }, { typeId: T2, qty: 5 }]]);
+	// Both lots batched and hauled, arrived on completion; the courier's 6000 by buy value (1000 of T1, 5000 of T2).
+	for (const tx of [x.t1, x.t2]) {
+		const lot = lotOf(r, tx.transaction_id);
+		assert.deepEqual([lot.batchId, lot.courierId, lot.arrivedAt, lot.inPlay], [x.k.contract_id, x.k.contract_id, at('11-10T14:00:00'), true]);
+	}
+	approx(lotOf(r, x.t1.transaction_id).haulPerUnit, 100);
+	approx(lotOf(r, x.t2.transaction_id).haulPerUnit, 1000);
+	assert.ok(r.facts.sells.every(s => s.batchId === x.k.contract_id && s.courierId === x.k.contract_id && s.unarrived === false));
+	// T1: 3000 gross, 7.5 % tax, 10 x (100 + 100) landed; T2: 15000 gross, 10 x ... 5 x (1000 + 1000).
+	approx(typeRow(r, T1).realizedProfit, 3000 - 225 - 2000);
+	approx(typeRow(r, T2).realizedProfit, 15000 - 1125 - 10000);
+	assert.deepEqual(r.warnings, []);
+	approx(r.crossCheck.unattributed, 0);
+});
+
+test('a courier batch joins the latest run copied at most 7 days before its courier; the run stops waiting', () => {
+	const f = makeFixture();
+	const x = soloTrip(f);
+	const runs = [f.run({ id: 'r1', copiedAt: at('11-09T10:00:00'), rows: [[T1, 10], [T2, 5]] })];
+	const r = f.compute({ runs });
+	assert.equal(r.batches[0].runId, 'r1');
+	assert.deepEqual(r.runs.map(run => [run.runId, run.batchIds, run.waiting, run.unplannedTypes]), [['r1', [x.k.contract_id], false, []]]);
+	assert.ok(r.facts.lots.every(l => l.runId === 'r1'));
+	const rr = f.compute({ runs, window: { runId: 'r1' } });
+	assert.deepEqual(rr.types.map(t => [t.typeId, t.boughtQty, t.soldQty, t.predicted.qty]), [[T1, 10, 10, 10], [T2, 5, 5, 5]]);
+	approx(rr.totals.haulPaid, 6000);
+	// A courier 8 days after the run: an unplanned batch, the run still waiting.
+	const g = makeFixture();
+	const y = soloTrip(g, { day: '11-17' });
+	const r2 = g.compute({ runs: [g.run({ id: 'r1', copiedAt: at('11-09T10:00:00'), rows: [[T1, 10]] })] });
+	assert.equal(r2.batches.find(b => b.batchId === y.k.contract_id).runId, null);
+	assert.deepEqual(r2.runs.map(run => [run.runId, run.waiting]), [['r1', true]]);
+});
+
+test('a courier batch with an item list takes the issuer\'s newest lots per type, splitting one; a type he never bought is unsourced and warned about', () => {
+	const f = makeFixture();
+	const older = f.buy(SELLER, { type: T1, qty: 3, price: 90, date: at('11-09T10:00:00') });
+	const lot = f.buy(SELLER, { type: T1, qty: 10, price: 100, date: at('11-10T10:00:00') });
+	const after = f.buy(SELLER, { type: T1, qty: 2, price: 100, date: at('11-10T11:00:00') });
+	const other = f.buy(BUYER, { type: T3, qty: 2, price: 100, date: at('11-10T10:00:00') });
+	const k = f.courier({ issued: at('11-10T10:05:00'), accepted: at('11-10T10:10:00'), completed: at('11-10T14:00:00'), items: [[T1, 6], [T3, 2]], volume: 16, reward: 600, brokerFee: 0, deposit: 0 });
+	const r = f.compute();
+	const b = r.batches[0];
+	assert.deepEqual([b.batchId, b.kind, b.unsourcedQty, b.noItems], [k.contract_id, 'courier', 2, false]);
+	assert.deepEqual(b.items.map(it => [it.typeId, it.qty, it.sourcedQty, it.unsourcedQty]), [[T1, 6, 6, 0], [T3, 2, 0, 2]]);
+	assert.equal(r.couriers[0].itemSource, 'items');
+	assert.deepEqual([lotOf(r, lot.transaction_id).qty, lotOf(r, lot.transaction_id).batchId], [6, k.contract_id]);
+	assert.deepEqual([lotOf(r, `${lot.transaction_id}.2`).qty, lotOf(r, `${lot.transaction_id}.2`).batchId, lotOf(r, `${lot.transaction_id}.2`).courierId], [4, null, null]);
+	assert.equal(lotOf(r, older.transaction_id).batchId, null, 'the newest lot covered it');
+	assert.equal(lotOf(r, after.transaction_id).batchId, null, 'bought after the courier');
+	assert.equal(lotOf(r, other.transaction_id).batchId, null, 'another character\'s lot');
+	assert.deepEqual(r.warnings.filter(w => w.kind === 'unsourced').map(w => [w.batchId, w.typeId, w.qty]), [[k.contract_id, T3, 2]]);
+	assert.equal(r.totals.unsourcedUnits, 2);
+	// T3 has no lot: valued at the mean of the rest (100), so 6 x 100 + 2 x 100 share 600: 75 per unit, est.
+	approx(lotOf(r, lot.transaction_id).haulPerUnit, 75);
+	assert.equal(r.couriers[0].est, true);
+});
+
+test('a courier batch\'s candidates: bought in the hour before the courier, and the cluster stops at the first gap over 10 minutes', () => {
+	// Courier at 12:00. A: T1 at 10:59 (61 min before), B: T3 at 11:01 (59 min before), N: T2, the newest.
+	const trip = (nAt, volume) => {
+		const f = makeFixture();
+		const a = f.buy(SELLER, { type: T1, qty: 1, price: 100, date: at('11-10T10:59:00') });
+		const b = f.buy(SELLER, { type: T3, qty: 1, price: 100, date: at('11-10T11:01:00') });
+		const n = f.buy(SELLER, { type: T2, qty: 1, price: 100, date: at(`11-10T${nAt}:00`) });
+		const k = f.courier({ issued: at('11-10T12:00:00'), accepted: at('11-10T12:10:00'), completed: at('11-10T14:00:00'), volume, reward: 1000, brokerFee: 0, deposit: 0 });
+		const r = f.compute();
+		return { r, k, batched: [a, b, n].map(tx => lotOf(r, tx.transaction_id).batchId === k.contract_id) };
+	};
+	// A 12-minute gap between B and N: the cluster is N alone (10 m3).
+	const wide = trip('11:13', M3[T2]);
+	assert.deepEqual(wide.batched, [false, false, true]);
+	assert.deepEqual(courierWarnings(wide.r), []);
+	// A 9-minute gap: B joins (15 m3); A, 2 minutes before B, is outside the hour.
+	const close = trip('11:10', M3[T2] + M3[T3]);
+	assert.deepEqual(close.batched, [false, true, true]);
+	assert.deepEqual(close.r.batches[0].items.map(it => it.typeId), [T2, T3]);
+	// The same lots with A counted would be 16 m3: no fit, so A is not a candidate.
+	assert.deepEqual(trip('11:10', M3[T1] + M3[T2] + M3[T3]).batched, [false, false, false]);
+});
+
+test('a courier batch needs an exact fit: the whole cluster\'s packaged volume equals the courier\'s within 0.01 m3, else no batch and a warning', () => {
+	const trip = ({ volume, types }) => {
+		const f = makeFixture();
+		const lots = [
+			f.buy(SELLER, { type: T1, qty: 10, price: 100, date: at('11-10T11:50:00') }), // 10 m3
+			f.buy(SELLER, { type: T2, qty: 2, price: 100, date: at('11-10T11:52:00') }),  // 20 m3
+			f.buy(SELLER, { type: T3, qty: 6, price: 100, date: at('11-10T11:54:00') })   // 30 m3
+		];
+		const k = f.courier({ issued: at('11-10T12:00:00'), accepted: at('11-10T12:10:00'), completed: at('11-10T14:00:00'), volume, reward: 1000, brokerFee: 500, deposit: 0 });
+		const r = f.compute(types ? { types: f.types(types) } : {});
+		return { r, k, lots: lots.map(tx => lotOf(r, tx.transaction_id)) };
+	};
+	const exact = trip({ volume: 60 });
+	assert.deepEqual(exact.r.batches.map(b => [b.batchId, b.kind, b.items.map(it => it.typeId)]), [[exact.k.contract_id, 'courier', [T1, T2, T3]]]);
+	assert.ok(exact.lots.every(l => l.batchId === exact.k.contract_id));
+	assert.equal(trip({ volume: 60.004 }).r.batches.length, 1, 'float noise still fits');
+
+	const noFit = trip({ volume: 50 });
+	assert.deepEqual(noFit.r.batches, []);
+	assert.ok(noFit.lots.every(l => l.batchId === null && l.courierId === null && l.haulPerUnit === 0 && !l.inPlay));
+	assert.deepEqual([noFit.r.couriers[0].unattributed, noFit.r.couriers[0].itemSource, noFit.r.couriers[0].batchIds], [true, 'none', []]);
+	assert.deepEqual(courierWarnings(noFit.r), [{
+		kind: 'courierNoFit', courierId: noFit.k.contract_id, clusterVolume: 60, courierVolume: 50,
+		typeIds: [T1, T2, T3], lotIds: [...noFit.lots].reverse().map(l => l.lotId)
+	}]);
+	assert.ok(noFit.r.facts.fees.filter(fee => fee.contractId === noFit.k.contract_id).every(fee => fee.attributed === false));
+	assert.equal(noFit.r.totals.unbatchedLots, 3);
+
+	const unknown = trip({ volume: 60, types: { drop: [T2] } });
+	assert.deepEqual(unknown.r.batches, []);
+	assert.deepEqual(courierWarnings(unknown.r), [{ kind: 'courierVolumeUnknown', courierId: unknown.k.contract_id, courierVolumeKnown: true, typeIds: [T2] }]);
+	const noVolume = trip({ volume: null });
+	assert.deepEqual(noVolume.r.batches, []);
+	assert.deepEqual(courierWarnings(noVolume.r), [{ kind: 'courierVolumeUnknown', courierId: noVolume.k.contract_id, courierVolumeKnown: false, typeIds: [] }]);
+	// No types at all: every type is unknown.
+	const g = makeFixture();
+	const y = soloTrip(g);
+	assert.deepEqual(courierWarnings(g.compute({ types: undefined })), [{ kind: 'courierVolumeUnknown', courierId: y.k.contract_id, courierVolumeKnown: true, typeIds: [T1, T2] }]);
+});
+
+test('a courier with no candidate forms no batch and hauls nothing: the old fallbacks (oldest lots by item type, all lots at the source) are gone', () => {
+	const f = makeFixture();
+	const buyerLot = f.buy(BUYER, { type: T1, qty: 10, price: 100, date: at('11-10T11:50:00') });
+	const oldOwn = f.buy(SELLER, { type: T2, qty: 1, price: 100, date: at('11-08T00:00:00') });
+	const empty = f.courier({ issued: at('11-10T12:00:00'), accepted: at('11-10T12:10:00'), completed: at('11-10T14:00:00'), volume: 10, reward: 1000 });
+	const listed = f.courier({ issued: at('11-10T13:00:00'), accepted: at('11-10T13:10:00'), completed: at('11-10T15:00:00'), items: [[T1, 5]], volume: 5, reward: 1000 });
+	const r = f.compute();
+	assert.deepEqual(r.batches, []);
+	assert.deepEqual(r.couriers.map(k => [k.courierId, k.batchIds, k.itemSource, k.unattributed, k.carried]),
+		[[empty.contract_id, [], 'none', true, []], [listed.contract_id, [], 'none', true, []]]);
+	for (const tx of [buyerLot, oldOwn]) {
+		const lot = lotOf(r, tx.transaction_id);
+		assert.deepEqual([lot.batchId, lot.courierId, lot.haulPerUnit, lot.inPlay], [null, null, 0, false]);
+	}
+	assert.deepEqual(r.warnings, [], 'an item-list courier that sourced nothing makes no batch, so nothing is unsourced');
+	assert.ok(r.facts.fees.filter(fee => fee.kind === 'courier').every(fee => fee.attributed === false));
+});
+
+test('a courier that claims a hand-off batch forms no courier batch: the issuer\'s own lot at the source stays unbatched', () => {
+	const f = makeFixture();
+	const buyerLot = f.buy(BUYER, { type: T1, qty: 10, price: 100, date: at('11-10T11:50:00') });
+	const own = f.buy(SELLER, { type: T2, qty: 1, price: 100, date: at('11-10T11:52:00') });
+	const h = f.handoff({ issued: at('11-10T11:55:00'), items: [[T1, 10]], brokerFee: 0 }); // 10 m3
+	// 20 m3 would fit the hand-off plus the seller's own lot; it still claims the hand-off only.
+	const k = f.courier({ issued: at('11-10T12:00:00'), accepted: at('11-10T12:10:00'), completed: at('11-10T14:00:00'), volume: 20, reward: 1000, brokerFee: 0, deposit: 0 });
+	const r = f.compute();
+	assert.deepEqual(r.batches.map(b => [b.batchId, b.kind, b.courierId, b.collateral]), [[h.contract_id, 'handoff', k.contract_id, null]]);
+	assert.deepEqual([r.couriers[0].batchIds, r.couriers[0].itemSource], [[h.contract_id], 'batches']);
+	approx(lotOf(r, buyerLot.transaction_id).haulPerUnit, 100);
+	assert.deepEqual([lotOf(r, own.transaction_id).batchId, lotOf(r, own.transaction_id).courierId], [null, null]);
+	assert.deepEqual(courierWarnings(r), []);
+});
+
+test('an outstanding courier already forms its batch; nothing has arrived until it is delivered', () => {
+	const f = makeFixture();
+	const x = soloTrip(f, { status: 'outstanding' });
+	const r = f.compute();
+	assert.deepEqual(r.batches.map(b => [b.batchId, b.kind, b.dateCompleted]), [[x.k.contract_id, 'courier', null]]);
+	assert.ok(r.facts.lots.every(l => l.batchId === x.k.contract_id && l.courierId === x.k.contract_id && l.arrivedAt === null));
+	assert.ok(r.facts.sells.every(s => s.unarrived === true));
+	assert.equal(r.couriers[0].arrived, false);
+	// Delivered later: the deposit came back, the lots arrived on completion.
+	Object.assign(x.k, { status: 'finished', acceptor_id: HAULER_A, date_accepted: at('11-10T10:10:00'), date_completed: at('11-10T14:00:00') });
+	const later = f.compute();
+	assert.equal(later.batches[0].dateCompleted, at('11-10T14:00:00'));
+	assert.ok(later.facts.lots.every(l => l.arrivedAt === at('11-10T14:00:00')));
+	assert.ok(later.facts.sells.every(s => s.unarrived === false));
+});
+
+test('an outstanding courier\'s deposit is pending: not in its cost until it is delivered', () => {
+	const f = makeFixture();
+	const tx = f.buy(SELLER, { type: T1, qty: 10, price: 100, date: at('11-10T11:50:00') });
+	const k = f.courier({ issued: at('11-10T12:00:00'), status: 'outstanding', volume: 10, reward: 1000, brokerFee: 100, deposit: 5000 });
+	const r = f.compute();
+	assert.equal(r.couriers[0].contractCost, 1100);
+	assert.equal(lotOf(r, tx.transaction_id).batchId, k.contract_id);
+	approx(lotOf(r, tx.transaction_id).haulPerUnit, 110);
+});
+
+test('a dead courier forms no batch; its cost rolls into the next live courier, whose batch carries it', () => {
+	const f = makeFixture();
+	const tx = f.buy(SELLER, { type: T1, qty: 10, price: 100, date: at('11-10T11:50:00') });
+	const dead = f.courier({ issued: at('11-10T12:00:00'), status: 'deleted', volume: 10, reward: 1000, brokerFee: 200, deposit: 300 }); // loses 500
+	const k = f.courier({ issued: at('11-10T12:30:00'), accepted: at('11-10T12:40:00'), completed: at('11-10T14:00:00'), volume: 10, reward: 1000, brokerFee: 0, deposit: 0 });
+	const r = f.compute();
+	assert.deepEqual(r.batches.map(b => b.batchId), [k.contract_id]);
+	const out = r.couriers.find(c => c.courierId === dead.contract_id);
+	assert.deepEqual([out.batchIds, out.rolledInto, out.dead], [[], k.contract_id, true]);
+	assert.equal(r.couriers.find(c => c.courierId === k.contract_id).rolledIn, 500);
+	approx(lotOf(r, tx.transaction_id).haulPerUnit, 150);
+	assert.deepEqual(courierWarnings(r), []);
+});
+
+test('change of seller out of a courier batch: the solo character hands 3 units to another linked seller; custody moves, no new batch, the fee is haul on the courier batch', () => {
+	const f = makeFixture({ extraLinked: [SELLER_2] });
+	const x = soloTrip(f, { sell: false });
+	const ex = f.handoff({ from: SELLER, to: SELLER_2, issued: at('11-11T00:00:00'), items: [[T1, 3]], loc: D, brokerFee: 10000 });
+	f.sell(SELLER_2, { type: T1, qty: 3, price: 300, date: at('11-11T12:00:00') });
+	const r = f.compute();
+	assert.deepEqual(r.batches.map(b => [b.batchId, b.kind]), [[x.k.contract_id, 'courier']]);
+	assert.deepEqual(holdersOf(r, x.k.contract_id), [[SELLER, 7], [SELLER_2, 3]]);
+	assert.deepEqual(r.facts.sellerChanges.map(sc => [sc.contractId, sc.issuerId, sc.receiverId, sc.items, sc.batchId]),
+		[[ex.contract_id, SELLER, SELLER_2, [{ typeId: T1, qty: 3, from: [{ batchId: x.k.contract_id, qty: 3 }] }], null]]);
+	assert.deepEqual(r.batches[0].sellerChanges.map(s => [s.contractId, s.toId, s.items]), [[ex.contract_id, SELLER_2, [{ typeId: T1, qty: 3 }]]]);
+	assert.equal(r.batches[0].handoffCost, 10000);
+	assert.deepEqual(brokerRowsOf(r, ex.contract_id).map(fee => [fee.kind, fee.batchId, fee.attributed]), [['sellerChange', x.k.contract_id, true]]);
+	// 10000 over the batch's 6000 ISK of goods by buy value (T1: 1000 of it), then the courier's 6000.
+	const t1 = lotOf(r, x.t1.transaction_id);
+	assert.equal(t1.batchId, x.k.contract_id);
+	approx(t1.haulPerUnit, 10000 / 6000 * 100 + 100);
+	assert.deepEqual(t1.haulParts.map(p => [p.source, p.contractId]), [['handoff', x.k.contract_id], ['courier', x.k.contract_id]]);
+	assert.deepEqual(r.facts.sells.map(s => [s.characterId, s.batchId, s.unarrived]), [[SELLER_2, x.k.contract_id, false]]);
+});
+
+test('two solo couriers back to back: the second takes only the lots the first left', () => {
+	const f = makeFixture();
+	const a = f.buy(SELLER, { type: T1, qty: 10, price: 100, date: at('11-10T11:50:00') });
+	const k1 = f.courier({ issued: at('11-10T11:52:00'), accepted: at('11-10T12:00:00'), completed: at('11-10T14:00:00'), volume: 10, reward: 1000, brokerFee: 0, deposit: 0 });
+	const b = f.buy(SELLER, { type: T2, qty: 1, price: 100, date: at('11-10T11:55:00') });
+	// Without the first courier, a and b would cluster to 20 m3 and miss this one's 10.
+	const k2 = f.courier({ issued: at('11-10T12:00:00'), accepted: at('11-10T12:05:00'), completed: at('11-10T14:00:00'), volume: 10, reward: 1000, brokerFee: 0, deposit: 0 });
+	const r = f.compute();
+	assert.deepEqual(r.batches.map(x => [x.batchId, x.items.map(it => [it.typeId, it.qty])]), [[k1.contract_id, [[T1, 10]]], [k2.contract_id, [[T2, 1]]]]);
+	assert.equal(lotOf(r, a.transaction_id).courierId, k1.contract_id);
+	assert.equal(lotOf(r, b.transaction_id).courierId, k2.contract_id);
+	assert.deepEqual(courierWarnings(r), []);
+});
+
+test('a lot the issuer bought at the destination or elsewhere is not a candidate; one in the source\'s solar system is', () => {
+	const f = makeFixture();
+	const SAME_SYSTEM = 60003999;
+	const atS = f.buy(SELLER, { type: T1, qty: 10, price: 100, date: at('11-10T11:50:00') });
+	const atD = f.buy(SELLER, { type: T2, qty: 1, price: 100, date: at('11-10T11:51:00'), loc: D });
+	const away = f.buy(SELLER, { type: T3, qty: 2, price: 100, date: at('11-10T11:52:00'), loc: ELSEWHERE });
+	const near = f.buy(SELLER, { type: T3, qty: 1, price: 100, date: at('11-10T11:53:00'), loc: SAME_SYSTEM });
+	const k = f.courier({ issued: at('11-10T12:00:00'), accepted: at('11-10T12:10:00'), completed: at('11-10T14:00:00'), volume: 10 + 5, reward: 1000, brokerFee: 0, deposit: 0 });
+	const r = f.compute({ route: { ...ROUTE, startSystemId: 30000142 }, locations: { [SAME_SYSTEM]: { systemId: 30000142 } } });
+	const batched = (tx) => lotOf(r, tx.transaction_id).batchId === k.contract_id;
+	assert.deepEqual([atS, atD, away, near].map(batched), [true, false, false, true]);
+	// Without the system the lot in it is elsewhere: the cluster is 10 m3 and misses the courier's 15.
+	assert.deepEqual(f.compute().batches, []);
 });
 
 test('hauler bonus: matched by acceptor from date_accepted to date_completed + 48 h (open-ended in progress), most recently accepted courier wins; other and internal donations', () => {
