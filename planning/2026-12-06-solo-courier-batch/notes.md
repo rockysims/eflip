@@ -90,3 +90,50 @@ is more plumbing than the check is worth; the plan infers from lots and notes th
   known limit (a lot bought at Jita and kept there reads as shipped).
 - Leave it: the solo trip stays invisible as a batch and run mode never resolves. Rejected by
   Rocky ("Yes, plan it").
+
+## Rocky's answers, round two (2026-12-06)
+
+- Contents of a courier batch with no item list: "everything Max Isk bought in Jita **within 1 hour
+  before** the courier contract and has not shipped yet", and "maybe also limit it to items bought
+  within 10 minutes of the most recent candidate item (since I always buy all the items in the
+  batch at once or at least very close together in time)". Also: "check if there is some other way
+  to guess what was in the courier contract... for example maybe we can get the total km3 and use
+  that as a cross check / filter".
+- 1: "Volume fit seems like the right fix. It's possible I might buy something in Jita and resell
+  it there later (so never ship it) though I haven't yet (not within the last year at least)."
+- 2: leaving a seller's own source lots unbatched when his courier claims a hand-off: **agreed**.
+
+## Measurements on this Mac's ledger (Ivan buys, Grant ships; 4 hand-offs, 4 couriers)
+
+Script: lots of Ivan in the 24 h before each finished hand-off he issued, after the previous one.
+
+| hand-off issued | buys | last buy → issue | first → last buy | largest gap between buys | hand-off m³ | courier m³ | buy value | collateral |
+|---|---|---|---|---|---|---|---|---|
+| 11-06 21:07 | 7 | 1.4 min | 0.0 min | 0.0 min | 13.07 | 13.07 | 208.1M | 210M |
+| 11-07 01:38 | 8 | 1.1 min | 0.0 min | 0.0 min | 108.12 | 108.12 | 253.2M | 260M |
+| 11-11 06:16 | 4 | 1.5 min | 1.6 min | 1.6 min | 159.51 | (deleted) | 35.2M | 35M |
+| 11-11 06:52 | 5 | 1.1 min | 3.9 min | 3.9 min | 47 | 206.51 (both) | 116.9M | 140M (both: 152.1M) |
+
+- No buy older than an hour sat unbatched before any hand-off. Rocky's 1 h window and 10 min gap
+  hold with room to spare: the widest spread is 3.9 min, the longest wait 1.5 min.
+- **A contract's `volume` is exactly Σ qty × packaged m³ of its items**: the hand-off volumes
+  equal the courier volumes (13.07, 108.12; 159.51 + 47 = 206.51). So a courier's volume is a
+  precise check of inferred contents, not an estimate.
+- **Collateral** is the buy value rounded by hand: 1.01, 1.03, 0.99 and 0.92 of it. A loose
+  check only, within about 10 %. Not used as a filter; recorded on the batch for the eye.
+- The courier followed the hand-off by about 3 min each time.
+
+## Where packaged volumes can come from
+
+The calc dropped its `m3` input on 2026-12-03 (decision 23) so that pages stop recomputing when
+volumes arrive. For the volume fit the volumes must be there at load, deterministically:
+
+- `lib/esi.js` already serves unauthenticated requests (`owner: 'public'`, cached with etags in
+  `data/esi-cache/public/`). The sync can fetch `GET /universe/types/{type_id}` once per type
+  that appears in the linked characters' transactions or contract items (public route, no scope,
+  the response hardly ever changes) and keep `packaged_volume` and `name` in the ledger
+  (`data/ledger/types.json`, raw-first). `/api/ledger` returns it; `compute` takes `types`.
+  Chosen: the pages then also stop looking names up one by one.
+- The browser's `util.getTypeM3` (7-day cache via `/file/`) is what the export page uses; the
+  export run rows carry `m3` per planned type. Not enough alone: an impulse buy is not in any
+  run, and a lazy lookup recomputes on arrival.
