@@ -153,3 +153,22 @@ recomputing when volumes arrived from the browser's lazy type lookups. This plan
 It reverses the letter of (b), volumes come back into the calc, but not its purpose: they arrive
 from the ledger at load (the sync keeps them), so nothing recomputes when a lookup lands. Decision
 24 should say so explicitly rather than soften 23.
+
+## Rocky, round four (2026-12-06): the plumbing is mutable
+
+The value split of decision 23 "is as it should be", but the plumbing part (no `m3` input, no
+recompute when volumes arrive) "was only to serve the split" and is not set in stone: bringing
+volumes back into the browser's lazy load is allowed, "but it's your call".
+
+Choice: volumes come from the ledger at load (the sync keeps `types.json`), not from the lazy
+browser lookups, because:
+- a courier batch appearing or vanishing while the page fills in volumes would make the batch
+  list, run match and insights jump on every first load of a new type, and the exact fit would
+  read "unknown" until the lookup landed; the ledger makes one load give one answer;
+- the names the pages look up one by one today come with the same route, so the lazy lookups can
+  shrink rather than grow;
+- it fits the raw-first rule (keep what might be useful; derive later), and the server already
+  has an etag-cached public ESI client.
+Cost: one bounded sync step and a small file. If that proves heavier than expected during
+implementation, the fallback is the lazy path with the recompute restored; the rule itself is the
+same either way.
