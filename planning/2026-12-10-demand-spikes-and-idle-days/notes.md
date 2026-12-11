@@ -228,3 +228,7 @@ from master 2a777d4; goes to master by its own PR.
   quantities, against Rocky's slower-turnover report; beyond 9.6 days the 1/idle tail never reaches
   the noise cutoff, hence `RIVAL_MAX_IDLE_DAYS = 30`. On the base fixture (two sellers idle 2 days)
   'rate' gives 0.51 rivals / 33 units where 'decay' gives 1.13 / 23. M3 decides.
+- Wave 3: the backtest re-estimates every copied row with context under both rules and prints a
+  "re-estimate check" header (how many reproduce the saved recommendation under 'decay'); whether
+  real rows reproduce is unverified on this Mac (no saved runs here): read that line first on the
+  live machine. The new metric lines sit after the existing seven (test indexes), not interleaved.

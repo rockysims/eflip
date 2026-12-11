@@ -123,7 +123,7 @@ gate: Fable reads the estimate diff and the tooltip words before P1.2 is merged.
 - `docs/export-improvements-plan.md` decision 19 (the rule, the fields, the words);
   `README.md` (the export page's demand sentence); a `docs/ui-decisions/` file for Q2's ruling.
 
-## M2 — "days idle" as a re-price rate (estimate done 2026-12-11: 3adbb61; backtest comparison and docs in progress; notes.md §7, §10–11)
+## M2 — "days idle" as a re-price rate (done 2026-12-11: 3adbb61 and the backtest comparison commit; 'decay' stays live until M3; notes.md §7, §10–11)
 
 Size sm–md. Agent: opus (the noise of a one-shot rate estimate needs judgment). Review gate: Fable
 reads the worked examples before any page words change. The new rule runs beside today's until M3's
@@ -155,7 +155,7 @@ default until then, so the saved runs carry today's figures and the backtest re-
 - Watch: the rate reading raises active sellers' weight (3 h idle reads 4 where today reads 0.97) and
   lowers idle ones' faster. M3 decides; do not switch the default on judgment.
 
-## M3 — the live check (Rocky, with Fable)
+## M3 — the live check (Rocky, with Fable; the only open step)
 
 Two reads. First, now, before M1 (still pending on 2026-12-10: the paste was the region-book and
 storage reports, not this): `node scripts/backtest.js --since 2026-11-29` on the live machine
