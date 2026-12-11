@@ -50,6 +50,12 @@
 		ORDINARY_PRICE_DAYS: 90,
 		RECENCY_HALF_LIFE_DAYS: 30,
 		RECENT_THRESHOLD_DAYS: 10,
+		// One day is not demand; two big days are. The biggest profitable day counts at most this many times the
+		// second-biggest, so a one-off day (a contract dump, a single huge buy-out) cannot carry a type's whole
+		// demand figure, while a market that really sells in big lumps (two such days) stands as measured. The
+		// measured K=3 touches about 12 % of types (planning/2026-12-10-demand-spikes-and-idle-days/notes.md).
+		// A non-finite or non-positive value turns the cap off.
+		SPIKE_CAP_MULTIPLE: 3,
 		ignoreOneActiveSeller: false,
 		isAlwaysShow: false
 	});
@@ -160,7 +166,7 @@
 		//days priced no higher than the current best dest buy order (plus a margin) were buy-order fills
 		const isBuySideDay = (d) => destBestBuyPrice !== null && d.highest <= destBestBuyPrice * (1 + c.BUY_SIDE_MARGIN);
 		let activeDays = 0;
-		let weightedVolume = 0;
+		const profitableDays = []; //{ age, highVolume, day } of every profitable considered day
 		const destSellPrices = [];
 		const pastDays = [];
 
@@ -204,9 +210,49 @@
 
 			if (profitPerItem > 0) {
 				destSellPrices.push(sellPrice);
-				weightedVolume += recencyWeight(Math.max(1, age), c.RECENCY_HALF_LIFE_DAYS) * highVolume;
+				profitableDays.push({ age, highVolume, day });
 				activeDays++;
 			}
+		}
+
+		//The spike cap. Among the profitable days the biggest high-side volume counts at most
+		//SPIKE_CAP_MULTIPLE x the second-biggest: one day is not demand, two big days are. With fewer than two
+		//profitable days there is no runner-up, so no cap; equal top two means nothing to cut; only the biggest
+		//day can ever be cut, since every other day is at most the runner-up. The runner-up is read as at least
+		//one unit, so the cap is never below SPIKE_CAP_MULTIPLE units: a lone day of a few units on a quiet type
+		//stands, a lone day of thousands counts as a few.
+		let spikeIndex = -1;
+		let cappedVolume = 0;
+		if (Number.isFinite(c.SPIKE_CAP_MULTIPLE) && c.SPIKE_CAP_MULTIPLE > 0 && profitableDays.length >= 2) {
+			let top = 0;
+			for (let i = 1; i < profitableDays.length; i++) if (profitableDays[i].highVolume > profitableDays[top].highVolume) top = i;
+			let second = -Infinity;
+			for (let i = 0; i < profitableDays.length; i++) if (i !== top) second = Math.max(second, profitableDays[i].highVolume);
+			const limit = c.SPIKE_CAP_MULTIPLE * Math.max(1, second);
+			if (profitableDays[top].highVolume > limit) {
+				spikeIndex = top;
+				cappedVolume = limit;
+			}
+		}
+
+		let weightedVolume = 0;
+		let weightedVolumeUncapped = 0;
+		profitableDays.forEach((d, i) => {
+			const w = recencyWeight(Math.max(1, d.age), c.RECENCY_HALF_LIFE_DAYS);
+			weightedVolumeUncapped += w * d.highVolume;
+			weightedVolume += w * (i === spikeIndex ? cappedVolume : d.highVolume);
+		});
+		let spike = null;
+		if (spikeIndex >= 0) {
+			const d = profitableDays[spikeIndex];
+			const oc = d.day.order_count;
+			spike = {
+				date: d.day.date,
+				volume: d.day.volume,
+				highVolume: Math.round(d.highVolume),
+				orderCount: Number.isFinite(oc) ? oc : null,
+				countedAs: Math.round(cappedVolume)
+			};
 		}
 
 		let weightTotal = 0;
@@ -214,6 +260,8 @@
 
 		return {
 			dailyDemand: weightTotal > 0 ? weightedVolume / weightTotal : 0,
+			dailyDemandUncapped: weightTotal > 0 ? weightedVolumeUncapped / weightTotal : 0,
+			spike,
 			activeDays,
 			destSellPrices
 		};
@@ -273,7 +321,8 @@
 	//     fV x fillsPerDay + (1 - fV) x the history model, rivals = fE x (undercutsPerDay / REPRICES_PER_RIVAL_PER_DAY)
 	//     + (1 - fE) x the per-order model, where fV and fE are the volume and events coverage fractions. A null
 	//     rate (nothing to blend) or a fraction of 0 leaves the model's figure; without `observed` every number
-	//     is the model's. Never mutated.
+	//     is the model's. The model's demand has the biggest day capped at SPIKE_CAP_MULTIPLE x the runner-up (calcDemand), and
+	//     observed.fillsPerDay is expected to be capped the same way, so the blend is of capped figures. Never mutated.
 	// Returns a report object, or null when there is nothing to buy (no source
 	// sell orders) or the calculation fails (the reason is logged). A recommendation of 0 units is shown
 	// as 1 unit from the cheapest source order (report.floored), filtered as 'nothing to buy'.
@@ -298,7 +347,7 @@
 			const ordinaryDays = daysAsc.filter(day => dayAge(day.date, now) <= c.ORDINARY_PRICE_DAYS);
 			const ordinaryPrice = getOrdinaryPrice(ordinaryDays) || 0;
 
-			const { dailyDemand: dailyDemandModel, activeDays, destSellPrices } = calcDemand(daysAsc, ordinaryPrice, srcBestSellPrice, destBestBuyPrice, now, c);
+			const { dailyDemand: dailyDemandModel, dailyDemandUncapped: dailyDemandModelUncapped, spike: demandSpike, activeDays, destSellPrices } = calcDemand(daysAsc, ordinaryPrice, srcBestSellPrice, destBestBuyPrice, now, c);
 
 			//observed figures (null when the type has no book log or none is passed): how much of the window
 			//each kind of figure was observed over, and the observed rates. Demand blends here, so the cap,
@@ -547,6 +596,11 @@
 				observedFractionEvents: round2(fE),
 				observedFractionVolume: round2(fV),
 				dailyDemandModel: round2(dailyDemandModel),
+				//the same without the spike cap, and the day the cap cut (null when none): the page can say what moved
+				dailyDemandModelUncapped: round2(dailyDemandModelUncapped),
+				demandSpike,
+				dailyDemandObservedUncapped: observed && Number.isFinite(observed.fillsPerDayUncapped) ? round2(observed.fillsPerDayUncapped) : null,
+				fillSpike: observed && observed.fillSpike ? observed.fillSpike : null,
 				dailyDemandObserved: dailyDemandObserved === null ? null : round2(dailyDemandObserved),
 				rivalsModel: round2(rivalsModel),
 				rivalsObserved: rivalsObserved === null ? null : round2(rivalsObserved),

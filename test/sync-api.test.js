@@ -377,7 +377,7 @@ test('POST /api/market-stats answers each type from its book log, null for one w
 	assert.equal(res.json.types[36], null, 'no book log for this type');
 
 	const stats = res.json.types[35];
-	assert.deepEqual(Object.keys(stats), ['coverage', 'repriceEvents', 'avgDaysIdle', 'censored', 'undercutsPerDay', 'fillsPerDay', 'vanishedUnitsPerDay', 'stockTrendPerDay']);
+	assert.deepEqual(Object.keys(stats), ['coverage', 'repriceEvents', 'avgDaysIdle', 'censored', 'undercutsPerDay', 'fillsPerDay', 'fillsPerDayUncapped', 'vanishedUnitsPerDay', 'fillSpike', 'stockTrendPerDay']);
 	assert.equal(stats.coverage.samples, 3);
 	assert.equal(stats.coverage.to, HOUR_AT(11));
 	assert.equal(stats.coverage.events.gapHours, 12, 'ordersPerDay 1: half a day');

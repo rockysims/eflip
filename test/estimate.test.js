@@ -511,7 +511,7 @@ test('regression: realistic fixture produces the full report shape', () => {
 	assert.equal(JSON.stringify(srcOrders), before);
 
 	// the observed-figure fields: all at their no-observation values here (see the 'observed' tests below)
-	const OBSERVED_KEYS = ['observedFractionEvents', 'observedFractionVolume', 'dailyDemandModel', 'dailyDemandObserved', 'rivalsModel', 'rivalsObserved', 'avgDaysIdle', 'avgDaysIdleCensored', 'stockTrendPerDay', 'observedCoverage'];
+	const OBSERVED_KEYS = ['observedFractionEvents', 'observedFractionVolume', 'dailyDemandModel', 'dailyDemandModelUncapped', 'demandSpike', 'dailyDemandObserved', 'dailyDemandObservedUncapped', 'fillSpike', 'rivalsModel', 'rivalsObserved', 'avgDaysIdle', 'avgDaysIdleCensored', 'stockTrendPerDay', 'observedCoverage'];
 	const CONTEXT_KEYS = ['activeDays', 'supplyVolume', 'sellPriceMil', 'srcBestSellPriceMil', 'destBestSellPriceMil', 'destBestBuyPriceMil', 'destSellOrderCount', 'stopReason', 'stopPriceMil', 'stopRoi', 'horizonVolume', 'targetVolume', 'floored', ...OBSERVED_KEYS];
 	assert.ok(!('competingVolume' in report), 'the share replaced the stock subtraction');
 	assert.deepEqual(Object.keys(report).sort(), [
@@ -570,7 +570,11 @@ test('regression: realistic fixture produces the full report shape', () => {
 		observedFractionEvents: 0,
 		observedFractionVolume: 0,
 		dailyDemandModel: 2.83, // = dailyDemand: nothing observed
+		dailyDemandModelUncapped: 2.83, // the spike cap cut nothing here (the biggest day's volume is within 3x the runner-up)
+		demandSpike: null,
 		dailyDemandObserved: null,
+		dailyDemandObservedUncapped: null,
+		fillSpike: null,
 		rivalsModel: 1.26, // = rivals
 		rivalsObserved: null,
 		avgDaysIdle: null,
@@ -1302,4 +1306,97 @@ test('listing figures: a floored row uses its 1 unit; an empty book and a row wi
 	assert.equal(noPace.daysToClear, null);
 	assert.equal(noPace.listRoi, noPace.roi);
 	assert.equal(noPace.dailyProfitAtListingMil, null);
+});
+
+// ---- the spike cap (SPIKE_CAP_MULTIPLE): the biggest profitable day counts at most K x the runner-up
+
+const spikeReport = (destDays, config = {}, observed = null) => computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays, now: NOW, config, observed });
+// every other day empty, so the listed volumes are the whole history
+const onlyDays = (volumes, extra = {}) => Object.entries(volumes).map(([age, volume]) => ({ ...flatDay(Number(age), 10 * M, volume), ...(extra[age] || {}) }));
+const demandOf = (days, config = {}) => {
+	const weighted = days.reduce((sum, d) => sum + recencyWeight(Math.max(1, dayAge(d.date, NOW)), defaultConfig.RECENCY_HALF_LIFE_DAYS) * d.volume, 0);
+	return weighted / weightTotal;
+};
+
+test('spike cap: one huge day among 300, 250 and 200 counts as 3 x 300 = 900, and the demand follows', () => {
+	const days = onlyDays({ 1: 300, 2: 250, 3: 200, 4: 75455 }, { 4: { order_count: 41 } });
+	const report = spikeReport(days);
+	const capped = [{ ...days[0] }, { ...days[1] }, { ...days[2] }, { ...days[3], volume: 900 }];
+	approx(report.dailyDemandModel, round2Of(demandOf(capped)), 0.006);
+	approx(report.dailyDemandModelUncapped, round2Of(demandOf(days)), 0.006);
+	assert.ok(report.dailyDemandModelUncapped > report.dailyDemandModel);
+	assert.equal(report.dailyDemand, report.dailyDemandModel); // no observation: the blend is the capped model
+	assert.deepEqual(report.demandSpike, { date: dateForAge(4), volume: 75455, highVolume: 75455, orderCount: 41, countedAs: 900 });
+});
+
+test('spike cap: two big days both stand (the runner-up is big too)', () => {
+	const days = onlyDays({ 1: 40, 2: 5000, 3: 4000, 4: 30 });
+	const report = spikeReport(days);
+	assert.equal(report.demandSpike, null);
+	assert.equal(report.dailyDemandModel, report.dailyDemandModelUncapped);
+});
+
+test('spike cap: equal top two days cut nothing, and exactly K x the runner-up is not cut', () => {
+	assert.equal(spikeReport(onlyDays({ 1: 100, 2: 5000, 3: 5000 })).demandSpike, null);
+	assert.equal(spikeReport(onlyDays({ 1: 100, 2: 900, 3: 300 })).demandSpike, null);
+});
+
+test('spike cap: the runner-up reads as at least one unit, so a lone big day counts as K units, never 0', () => {
+	// a profitable day of 0 units beside one of 2,000: the cap is 3 x max(1, 0) = 3
+	const lone = spikeReport(onlyDays({ 1: 0, 2: 2000 }));
+	assert.equal(lone.demandSpike.countedAs, 3);
+	assert.equal(lone.demandSpike.highVolume, 2000);
+	assert.ok(lone.dailyDemandModel > 0, 'the lone day still counts a little');
+	assert.equal(spikeReport(onlyDays({ 1: 0, 2: 3 })).demandSpike, null, 'a lone 3 is within the floor');
+	assert.equal(spikeReport(onlyDays({ 1: 0, 2: 4 })).demandSpike.countedAs, 3, 'a lone 4 is cut to the floor');
+});
+
+test('spike cap: a single profitable day is never capped (no runner-up)', () => {
+	const report = spikeReport(onlyDays({ 3: 75455 }));
+	assert.equal(report.demandSpike, null);
+	assert.equal(report.dailyDemandModel, report.dailyDemandModelUncapped);
+	assert.ok(report.dailyDemandModel > 0);
+});
+
+test('spike cap: a missing or non-finite order_count is null in the spike', () => {
+	const days = onlyDays({ 1: 300, 2: 250, 4: 75455 }, { 4: { order_count: undefined } });
+	assert.equal(spikeReport(days).demandSpike.orderCount, null);
+});
+
+test('spike cap: SPIKE_CAP_MULTIPLE 0 (or non-finite) restores the uncapped figures, and a realistic fixture is unchanged by the default', () => {
+	const days = onlyDays({ 1: 300, 2: 250, 3: 200, 4: 75455 });
+	for (const off of [0, -1, NaN, Infinity]) {
+		const report = spikeReport(days, { SPIKE_CAP_MULTIPLE: off });
+		assert.equal(report.demandSpike, null);
+		assert.equal(report.dailyDemandModel, report.dailyDemandModelUncapped);
+		assert.equal(report.dailyDemandModel, spikeReport(days).dailyDemandModelUncapped);
+	}
+	// the realistic regression fixture (no day to cut): the cap on or off gives the same demand fields
+	const destDays = [];
+	for (let age = 60; age >= 1; age--) {
+		if (age % 7 === 3) continue;
+		const base = 25 * M + ((age * 7919) % 11 - 5) * 0.2 * M;
+		const spike = age === 12;
+		destDays.push({ date: dateForAge(age), average: spike ? base * 1.4 : base, highest: spike ? base * 2 : base * 1.08, lowest: base * 0.9, volume: 4 + (age % 5), order_count: 3 });
+	}
+	const srcOrders = [sellOrder(9.8 * M, 5, 10), sellOrder(10.2 * M, 12, 10)];
+	const destOrders = [sellOrder(24.5 * M, 6, 30), sellOrder(26.0 * M, 3, 50)];
+	const pick = r => ({ dailyDemand: r.dailyDemand, dailyDemandModel: r.dailyDemandModel, volume: r.volume, daysToClear: r.daysToClear, dailyProfitMil: r.dailyProfitMil });
+	const on = computeItemReport({ srcOrders, destOrders, destDays, now: NOW });
+	const off = computeItemReport({ srcOrders, destOrders, destDays, now: NOW, config: { SPIKE_CAP_MULTIPLE: 0 } });
+	assert.deepEqual(pick(on), pick(off));
+	assert.equal(on.demandSpike, null);
+});
+
+test('spike cap: observed fillsPerDayUncapped and fillSpike pass through; without them both are null', () => {
+	const fillSpike = { sample: '2026-05-31T10:00:00.000Z', fills: 900, countedAs: 90 };
+	const withThem = baseReport(observedOf({ fillsPerDay: 20, fillsPerDayUncapped: 31.456, fillSpike }));
+	assert.equal(withThem.dailyDemandObservedUncapped, 31.46);
+	assert.deepEqual(withThem.fillSpike, fillSpike);
+	assert.equal(withThem.dailyDemandObserved, 20);
+	assert.equal(withThem.dailyDemand, 20); // the blend uses the (capped) fillsPerDay
+	const without = baseReport(observedOf());
+	assert.equal(without.dailyDemandObservedUncapped, null);
+	assert.equal(without.fillSpike, null);
+	assert.equal(baseReport(null).fillSpike, null);
 });
