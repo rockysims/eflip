@@ -407,8 +407,9 @@ const main = async (argv, deps = {}) => {
 				if (days.length === 0) points.push({ block: 'price', rule, shown, copied, noTrades: true });
 				else points.push({ block: 'price', rule, shown, copied, ...backtest.priceHeld(p, rows, window, rule) });
 			}
-			const demand = backtest.demandScore(p, backtest.windowVolume(rows, window), window.days);
-			if (demand !== null) points.push({ block: 'demand', ratio: demand });
+			const marketVolume = backtest.windowVolume(rows, window);
+			const demand = backtest.demandScore(p, marketVolume, window.days);
+			if (demand !== null) points.push({ block: 'demand', ratio: demand, ratioUncapped: backtest.demandScoreUncapped(p, marketVolume, window.days) });
 			// the filters judge the table's rows, so only runs that saved them (a copied-only run has no rejects)
 			if (hasPredictions) {
 				const clear = backtest.clearPrice(p, run.config);

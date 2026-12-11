@@ -404,6 +404,17 @@ test('POST /api/market-stats answers each type from its book log, null for one w
 	assert.deepEqual(ctx.log.lines, []);
 });
 
+test('POST /api/market-stats takes an optional spikeCapMultiple (0 turns the cap off) and refuses a non-number', async (t) => {
+	const ctx = await startApp(t);
+	writeBookLogs(ctx, [35]);
+	const off = await ctx.post('/api/market-stats', statsBody({ spikeCapMultiple: 0 }));
+	assert.equal(off.status, 200, off.text);
+	assert.equal(off.json.types[35].fillsPerDay, off.json.types[35].fillsPerDayUncapped);
+	assert.equal(off.json.types[35].fillSpike, null);
+	assert.equal((await ctx.post('/api/market-stats', statsBody({ spikeCapMultiple: 3 }))).status, 200);
+	for (const bad of ['3', null, true]) assert.equal((await ctx.post('/api/market-stats', statsBody({ spikeCapMultiple: bad }))).status, 400, String(bad));
+});
+
 test('POST /api/market-stats: a type with a bad pace or id answers null without failing the batch; a log that cannot be read warns once', async (t) => {
 	const ctx = await startApp(t);
 	writeBookLogs(ctx, [35, 37, 38, 39]);

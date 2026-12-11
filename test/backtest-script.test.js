@@ -43,25 +43,25 @@ const STORED_TYPES = [34, 50, 51, 54, 55];
 
 const recommendation = (over) => ({
 	volume: 1, floored: false, stopReason: 'horizon', horizonVolume: 1, costPerItemMil: 1, revenuePerItemMil: 1.5, sellPriceMil: 1.7,
-	profitPerItemMil: 0.5, dailyProfitMil: 0.1, daysToClear: 5, dailyDemand: 1, competingVolume: null, ...over
+	profitPerItemMil: 0.5, dailyProfitMil: 0.1, daysToClear: 5, dailyDemand: 1, competingVolume: null, dailyDemandModelUncapped: null, dailyDemandObservedUncapped: null, ...over
 });
 const prediction = (typeId, rec, over = {}) => ({
 	typeId, name: `Item ${typeId}`, isAlwaysShow: false, filteredReason: null, recommended: rec.volume, recommendation: rec,
 	roi: 1.6, activeDaysFraction: 0.5, rivals: 0, share: 1, listRoi: null, relistCostPerItemMil: 0, expectedRelists: 0,
-	dailyProfitAtListingMil: null, listPriceMil: null, recentTradeCapMil: null, recentTradeCapMaxMil: null, ...over
+	dailyProfitAtListingMil: null, listPriceMil: null, recentTradeCapMil: null, recentTradeCapMaxMil: null, observedFractionVolume: null, ...over
 });
 const withoutM4 = (p) => {
 	const { dailyProfitAtListingMil, listPriceMil, recentTradeCapMil, recentTradeCapMaxMil, ...rest } = p;
 	return rest;
 };
 
-const REC34 = recommendation({ volume: 20, horizonVolume: 20, costPerItemMil: 1.1, revenuePerItemMil: 1.9, sellPriceMil: 2.1, profitPerItemMil: 0.8, dailyProfitMil: 3.2, dailyDemand: 8 });
+const REC34 = recommendation({ volume: 20, horizonVolume: 20, costPerItemMil: 1.1, revenuePerItemMil: 1.9, sellPriceMil: 2.1, profitPerItemMil: 0.8, dailyProfitMil: 3.2, dailyDemand: 8, dailyDemandModelUncapped: 12, dailyDemandObservedUncapped: 20 });
 const M4_34 = { listRoi: 2.0, dailyProfitAtListingMil: 3.6, listPriceMil: 2.3, recentTradeCapMil: 2.1, recentTradeCapMaxMil: 2.15 };
 const PREDICTIONS_A = [
 	// copied; clears 1.1 × 1.5 ÷ 0.896 = 1.84M
-	prediction(34, REC34, { roi: 1.73, activeDaysFraction: 0.9, rivals: 1, share: 0.5, relistCostPerItemMil: 0.021, expectedRelists: 5, ...M4_34 }),
+	prediction(34, REC34, { roi: 1.73, activeDaysFraction: 0.9, rivals: 1, share: 0.5, relistCostPerItemMil: 0.021, expectedRelists: 5, observedFractionVolume: 0.5, ...M4_34 }),
 	// nothing to buy; clears 3 × 1.5 ÷ 0.896 = 5.02M, and the window reached 5.5M: a miss
-	prediction(50, recommendation({ volume: 1, floored: true, stopReason: 'roi', horizonVolume: 3, costPerItemMil: 3.0, revenuePerItemMil: 4.0, sellPriceMil: 4.5, profitPerItemMil: 1.0, dailyProfitMil: 0.2, dailyDemand: 0.6 }),
+	prediction(50, recommendation({ volume: 1, floored: true, stopReason: 'roi', horizonVolume: 3, costPerItemMil: 3.0, revenuePerItemMil: 4.0, sellPriceMil: 4.5, profitPerItemMil: 1.0, dailyProfitMil: 0.2, dailyDemand: 0.6, dailyDemandModelUncapped: 0.6 }),
 		{ filteredReason: 'nothing to buy', activeDaysFraction: 0.3, listPriceMil: 4.8, recentTradeCapMil: 4.5, recentTradeCapMaxMil: 4.6 }),
 	// shown, not copied; clears 1.67M, the window reached 1.5M: a wrong accept
 	prediction(51, recommendation({ volume: 6, horizonVolume: 6, costPerItemMil: 1.0, revenuePerItemMil: 1.6, sellPriceMil: 1.8, profitPerItemMil: 0.6, dailyProfitMil: 0.72, dailyDemand: 2.4 }),
@@ -264,6 +264,9 @@ test('a run scores the price rules, the quantity, the filters and the relists, f
 	assert.match(text, /^realized ÷ predicted profit\/unit\s+1\s+1\.04\s+/m);
 	// the window's sell-side volume ÷ (daily demand × days): 0 (54), 0.19 (52), 0.21 (51), 0.33 (55), 0.40 (50), 0.41 (34)
 	assert.match(text, /^market volume ÷ predicted demand\s+6\s+0\.27\s+/m);
+	// the same against the uncapped blend, for the two predictions that carry one: 34's blend is 0.5 × 20 + 0.5 × 12 = 16
+	// a day (0.41 × 8 ÷ 16 = 0.21), 50's is its model's 0.6 (0.40, as capped)
+	assert.match(text, /^market volume ÷ predicted demand, uncapped\s+2\s+0\.3\d\s+/m);
 	assert.match(text, /^sold out in the window: 1 of 2 \(0\.50\)$/m);
 
 	// filters over run A's predictions with history: 34 accepted, cleared; 50 rejected, cleared; 51 accepted, not;

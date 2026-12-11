@@ -127,6 +127,24 @@
 		return volume.volume / (daily * days);
 	};
 
+	// The same ratio for the demand the spike cap did not cut: the market's volume against the uncapped blend of the
+	// prediction's two uncapped figures, formed the way estimate.js blends the capped ones:
+	//   fV x dailyDemandObservedUncapped + (1 - fV) x dailyDemandModelUncapped,   fV = observedFractionVolume
+	// falling back to the model figure when the observed one is null (nothing observed, fV is 0 then). The figures sit
+	// in the recommendation (the prediction fields), fV beside it on the prediction entry or the copied row. null for
+	// a run saved before the cap (no uncapped figure), and as demandScore for a missing volume or a zero demand.
+	const demandScoreUncapped = (prediction, volume, days) => {
+		const rec = prediction && prediction.recommendation && typeof prediction.recommendation === 'object' ? prediction.recommendation : {};
+		const pick = (key) => (isNum(rec[key]) ? rec[key] : numOrNull(prediction && prediction[key]));
+		const model = pick('dailyDemandModelUncapped');
+		if (model === null) return null;
+		const observed = pick('dailyDemandObservedUncapped');
+		const fV = numOrNull(prediction && prediction.observedFractionVolume);
+		const daily = observed === null || fV === null ? model : fV * observed + (1 - fV) * model;
+		if (!(daily > 0) || !volume || !isNum(volume.volume) || !(days > 0)) return null;
+		return volume.volume / (daily * days);
+	};
+
 	// A copied row against what the linked characters sold of its type at the destination over the window.
 	// realized: {units (sold in the window), soldOut (the bought quantity sold out by the window's end), and,
 	// optional, marketVolume (windowVolume's), profitPerUnit (ISK, realized over the sales FIFO matched to a lot)}.
@@ -244,7 +262,7 @@
 	// The tables' figures from the script's points, each tagged with its block:
 	//   {block: 'price', rule, shown, copied, held, ratio} (priceHeld's), or {block: 'price', rule, shown, copied,
 	//     noTrades: true} for a row whose window had no trades
-	//   {block: 'quantity', ...quantityScore}; {block: 'demand', ratio}
+	//   {block: 'quantity', ...quantityScore}; {block: 'demand', ratio, ratioUncapped} (ratioUncapped null for a run from before the spike cap)
 	//   {block: 'filter', variant, verdict}; {block: 'relist', realized, predicted}
 	// Every rule and variant asked for gets its rows, with n 0 when nothing scored. Plain objects, no rounding.
 	const summarize = (points, { rules = RULES, variants = FILTER_VARIANTS } = {}) => {
@@ -272,7 +290,8 @@
 				metric('realized share', q.map(point => point.realizedShare)),
 				metric('predicted share', q.map(point => point.predictedShare)),
 				metric('realized ÷ predicted profit/unit', q.map(point => point.profitRatio)),
-				metric('market volume ÷ predicted demand', of('demand').map(point => point.ratio))
+				metric('market volume ÷ predicted demand', of('demand').map(point => point.ratio)),
+				metric('market volume ÷ predicted demand, uncapped', of('demand').map(point => point.ratioUncapped).filter(isNum))
 			],
 			soldOut: { n: q.length, count: soldOut, share: q.length > 0 ? soldOut / q.length : null }
 		};
@@ -359,6 +378,7 @@
 		priceHeld,
 		windowVolume,
 		demandScore,
+		demandScoreUncapped,
 		quantityScore,
 		relistScore,
 		clearPrice,

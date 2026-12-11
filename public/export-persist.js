@@ -32,10 +32,14 @@
 	// The per-row prediction fields a run keeps (numbers, or null when the report has none). competingVolume stays
 	// although the estimate no longer computes it (the share of demand replaced the stock subtraction, M2): a new
 	// report has none, so it saves as null, and a run saved before M2 still validates and keeps its figure.
+	// The last two (the spike cap, M1 of planning/2026-12-10-demand-spikes-and-idle-days) are the demand the model
+	// and the observation would have shown without the cap; `dailyDemand` is the capped, blended figure. A run saved
+	// before them reads null (lib/runs.js LATE_PREDICTION_FIELDS).
 	const PREDICTION_FIELDS = Object.freeze([
 		'costPerItemMil', 'revenuePerItemMil', 'sellPriceMil', 'profitPerItemMil', 'dailyProfitMil',
-		'daysToClear', 'dailyDemand', 'competingVolume'
+		'daysToClear', 'dailyDemand', 'competingVolume', 'dailyDemandModelUncapped', 'dailyDemandObservedUncapped'
 	]);
+	const LATE_PREDICTION_FIELDS = Object.freeze(['dailyDemandModelUncapped', 'dailyDemandObservedUncapped']);
 	// The observed-figure fields a run keeps per row, from the row's report (numbers, or null without observation):
 	// the share of the window the events and the volume were observed over (0 without), the observed mean days
 	// between price moves, and the observed demand and rivals the report blended with its model figures.
@@ -63,10 +67,12 @@
 	// days considered that had trades, and the expected rivals, then the share of demand, the ROI at the listing
 	// price, the expected relists over the horizon and what they cost per item (in millions, off revenue), then the
 	// daily profit at the listing price, the listing price, the recent-trade cap and the max of the same days
-	// (M4; null without a destination listing, or without profitable days for the two caps).
+	// (M4; null without a destination listing, or without profitable days for the two caps), and last the share of the
+	// demand window the book log observed (the fV the estimate blended with: the backtest needs it to form the uncapped
+	// blend of the spike cap's two uncapped demands; null without observation, and for a run from before it).
 	const PREDICTION_EXTRA_FIELDS = Object.freeze([
 		'roi', 'activeDaysFraction', 'rivals', 'share', 'listRoi', 'relistCostPerItemMil', 'expectedRelists',
-		'dailyProfitAtListingMil', 'listPriceMil', 'recentTradeCapMil', 'recentTradeCapMaxMil'
+		'dailyProfitAtListingMil', 'listPriceMil', 'recentTradeCapMil', 'recentTradeCapMaxMil', 'observedFractionVolume'
 	]);
 	// How many predictions a run keeps (lib/runs.js refuses more): every row of the table, not only the copied
 	// ones, and the export triage can leave a few thousand. Past the cap the rows the filters hid go first,
@@ -153,6 +159,8 @@
 	// recommendation (the row's own quantity is a copy-time choice, so the factored report is not the prediction).
 	// A row of the table the copy did not pick is here too, so the backtest can score rejected items. The
 	// prediction fields are the recommendation's only: a second flat copy would make each entry about 40 % bigger.
+	// `demandSpike` ({date, volume, highVolume, orderCount, countedAs}) and `fillSpike` ({from, to, units, countedAs})
+	// are the history day and the book-log sample pair the spike cap cut, or null (estimate.js report).
 	const predictionOf = (row) => {
 		const base = row.base || row.report;
 		return {
@@ -162,7 +170,9 @@
 			filteredReason: typeof base.filteredReason === 'string' && base.filteredReason !== '' ? base.filteredReason : null,
 			recommended: base.volume,
 			recommendation: recommendationOf(base),
-			...Object.fromEntries(PREDICTION_EXTRA_FIELDS.map(key => [key, numOrNull(base[key])]))
+			...Object.fromEntries(PREDICTION_EXTRA_FIELDS.map(key => [key, numOrNull(base[key])])),
+			demandSpike: base.demandSpike ? { ...base.demandSpike } : null,
+			fillSpike: base.fillSpike ? { ...base.fillSpike } : null
 		};
 	};
 
@@ -262,6 +272,7 @@
 		ORDER_FIELDS,
 		HISTORY_FIELDS,
 		PREDICTION_FIELDS,
+		LATE_PREDICTION_FIELDS,
 		PREDICTION_EXTRA_FIELDS,
 		MAX_PREDICTIONS,
 		OBSERVED_FIELDS,

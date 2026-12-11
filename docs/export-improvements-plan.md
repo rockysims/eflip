@@ -624,6 +624,55 @@ Fixtures are small hand-written order/history arrays.
     daily profit (demand observed) sits on daily profit at listing too, since its
     days to clear follow the same demand; ROI at listing has none, like ROI.
 
+19. **The spike cap** (2026-12-10; planning/2026-12-10-demand-spikes-and-idle-days,
+    M1). Rocky's ask: "one anomalously big purchase(s) spike (and one giant sale
+    anomaly is not indicative of further sales)". One big day is not demand; two
+    big days are. **The rule** (`defaultConfig.SPIKE_CAP_MULTIPLE = 3`; a
+    non-finite or ≤ 0 value turns it off): among the profitable considered days
+    of the 30-day history, the biggest day's high-side volume counts at most
+    3 × the runner-up's, before the recency weighting (`calcDemand`); the same on
+    the book log's side, where the sample pair with the most fills counts at most
+    3 × the next-biggest pair (`computeMarketStats`, option `spikeCapMultiple`,
+    which the page sends from the same config). Both sides read the runner-up as
+    at least 1 unit, so a lone day of a few units on a quiet type is never cut
+    below 3 units, and with fewer than two days (pairs) nothing is capped. Only
+    the biggest day (pair) can be cut. The price side is untouched. **Why 3**
+    (notes.md §2–3, this Mac's store, 332 types): the biggest day was at least 4×
+    the mean of the others for 45 % of types and at least 30 % of the whole
+    30-day volume for 12 %, so some rule is needed; "at most 2× the next-biggest"
+    touches 22 % of types, "3×" 12 % (3 % lose more than 30 % of their 30-day
+    volume; the tenth-percentile type keeps 98 %), against 36 % and 58 % for the
+    rules built on the mean or the trade size, which clip legitimately lumpy
+    demand. The backtest's uncapped metric (below) says whether 2 or 3 fits.
+    **The report** carries the cut and the uncut figures: `dailyDemand` is the
+    capped blend; `dailyDemandModelUncapped` and `dailyDemandObservedUncapped`
+    (null without observation) are its two parts without the cap; `demandSpike`
+    is null or `{date, volume, highVolume, orderCount, countedAs}` (the history
+    day cut) and `fillSpike` null or `{from, to, units, countedAs}` (the pair).
+    **The words**: no new mark on any cell. The tooltips of quantity, daily
+    profit and days to clear end with, when a day was cut, "; biggest day
+    2026-11-18: 75,455 units in 12 trades, counted as 900 (3× the next-biggest
+    day)" ("in N trades" is left out when the history day has no order count),
+    and when a pair was cut, "; biggest observed fill 300 units (11-19
+    14:00–15:00 UTC), counted as 15" (both dates when the pair spans midnight);
+    both can appear. The quantity and daily profit helps say "Demand counts a
+    type's biggest day at most 3× its next-biggest (and the biggest observed fill
+    likewise): one big day is not demand; the tooltip names a day that was cut"
+    (docs/ui-decisions/2026-12-10--copy--the-spike-cap-shows-in-tooltips-not-a-mark.md).
+    **What the run saves**: `dailyDemandModelUncapped` and
+    `dailyDemandObservedUncapped` join the prediction fields (the copied rows and
+    the recommendation, so the predictions too); the prediction entries gain
+    `demandSpike` and `fillSpike` (objects or null; `lib/runs.js` checks the exact
+    keys) and `observedFractionVolume` (the fV the estimate blended with, which
+    the backtest needs); a run from an older page saves them as null. **The
+    backtest** (`scripts/backtest.js`): the demand block keeps the capped ratio
+    "market volume ÷ predicted demand" and adds "market volume ÷ predicted
+    demand, uncapped", formed as fV × dailyDemandObservedUncapped + (1 − fV) ×
+    dailyDemandModelUncapped (the model figure when nothing was observed); runs
+    from before the cap do not count in it. `POST /api/market-stats` accepts an
+    optional `spikeCapMultiple` (a finite number, 0 turns the cap off; anything
+    else is a 400).
+
 ## Gates
 
 - `node --test test/estimate.test.js` passes (Node 22+ treats the argument as a glob, so a bare directory does not work).

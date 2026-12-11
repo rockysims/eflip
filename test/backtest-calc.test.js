@@ -93,6 +93,25 @@ test('demandScore: the window\'s sell-side volume against daily demand × the wi
 	assert.equal(bt.demandScore({ recommendation: { dailyDemand: 10 } }, null, 5), null);
 });
 
+test('demandScoreUncapped: the market volume against fV × observed + (1 − fV) × model, both uncapped', () => {
+	const rec = (over) => ({ dailyDemand: 10, dailyDemandModelUncapped: 40, dailyDemandObservedUncapped: 60, ...over });
+	// fV 0.5: blend 50 a day, 5 days: 250 units expected
+	close(bt.demandScoreUncapped({ recommendation: rec(), observedFractionVolume: 0.5 }, { volume: 125 }, 5), 0.5);
+	close(bt.demandScoreUncapped({ recommendation: rec(), observedFractionVolume: 0 }, { volume: 100 }, 5), 0.5, 'fV 0: the model figure');
+	close(bt.demandScoreUncapped({ recommendation: rec(), observedFractionVolume: 1 }, { volume: 150 }, 5), 0.5, 'fV 1: the observed figure');
+	// nothing observed: the model figure whatever fV says; fV unknown: the model figure too
+	close(bt.demandScoreUncapped({ recommendation: rec({ dailyDemandObservedUncapped: null }), observedFractionVolume: 0.5 }, { volume: 100 }, 5), 0.5);
+	close(bt.demandScoreUncapped({ recommendation: rec() }, { volume: 100 }, 5), 0.5);
+	// the capped ratio is untouched beside it
+	close(bt.demandScore({ recommendation: rec() }, { volume: 100 }, 5), 2);
+	// a copied row's flat figures, when there is no recommendation
+	close(bt.demandScoreUncapped({ recommendation: null, dailyDemandModelUncapped: 20 }, { volume: 100 }, 5), 1);
+	// a run from before the cap, a missing volume and a zero demand score nothing
+	assert.equal(bt.demandScoreUncapped({ recommendation: { dailyDemand: 10 } }, { volume: 100 }, 5), null);
+	assert.equal(bt.demandScoreUncapped({ recommendation: rec() }, null, 5), null);
+	assert.equal(bt.demandScoreUncapped({ recommendation: rec({ dailyDemandModelUncapped: 0, dailyDemandObservedUncapped: null }) }, { volume: 100 }, 5), null);
+});
+
 test('quantityScore: units sold in the window against the copied quantity, with the share and profit beside', () => {
 	const row = { qty: 20, recommended: 16, share: 0.5, profitPerItemMil: 0.8 };
 	const q = bt.quantityScore(row, { units: 15, soldOut: false, marketVolume: 60, profitPerUnit: 833000 });
@@ -161,7 +180,8 @@ test('summarize: the figures per rule and subset, metric and variant', () => {
 		{ block: 'price', rule: 'capMean', shown: false, copied: false, noTrades: true },
 		{ block: 'quantity', ratio: 0.5, ratioRecommended: 1, realizedShare: 0.2, predictedShare: 0.5, profitRatio: 1.1, soldOut: false },
 		{ block: 'quantity', ratio: 1, ratioRecommended: null, realizedShare: null, predictedShare: null, profitRatio: null, soldOut: true },
-		{ block: 'demand', ratio: 0.4 },
+		{ block: 'demand', ratio: 0.4, ratioUncapped: 0.2 },
+		{ block: 'demand', ratio: 0.6, ratioUncapped: null },
 		{ block: 'filter', variant: 'saved', verdict: 'rejected-missed' },
 		{ block: 'filter', variant: 'saved', verdict: 'rejected-right' },
 		{ block: 'filter', variant: 'saved', verdict: 'accepted-right' },
@@ -179,7 +199,8 @@ test('summarize: the figures per rule and subset, metric and variant', () => {
 	assert.deepEqual(s.price[3], { rule: 'capMax', subset: 'all', n: 0, held: 0, shareHeld: null, median: null, p25: null, p75: null, noTrades: 0 });
 	assert.deepEqual(s.quantity.rows[0], { metric: 'sold ÷ bought', n: 2, median: 0.75, p25: 0.625, p75: 0.875, mean: 0.75 });
 	assert.deepEqual([s.quantity.rows[1].n, s.quantity.rows[2].median, s.quantity.rows[3].median, s.quantity.rows[4].median], [1, 0.2, 0.5, 1.1]);
-	assert.deepEqual(s.quantity.rows[5], { metric: 'market volume ÷ predicted demand', n: 1, median: 0.4, p25: 0.4, p75: 0.4, mean: 0.4 });
+	assert.deepEqual(s.quantity.rows[5], { metric: 'market volume ÷ predicted demand', n: 2, median: 0.5, p25: 0.45, p75: 0.55, mean: 0.5 });
+	assert.deepEqual(s.quantity.rows[6], { metric: 'market volume ÷ predicted demand, uncapped', n: 1, median: 0.2, p25: 0.2, p75: 0.2, mean: 0.2 }, 'only the points with an uncapped ratio');
 	assert.deepEqual(s.quantity.soldOut, { n: 2, count: 1, share: 0.5 });
 	assert.deepEqual(s.filters[0], { variant: 'saved', n: 5, rejected: 2, rejectedMissed: 1, rejectedRight: 1, accepted: 3, acceptedRight: 2, acceptedWrong: 1, missedShare: 0.5, wrongShare: 1 / 3 });
 	assert.deepEqual(s.filters.map(f => f.variant), ['saved', 'plan', 'old']);
