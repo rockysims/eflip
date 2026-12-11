@@ -9,6 +9,10 @@
 // of them the r + 1 sellers take turns at the front and our share is 1 / (1 + r). Every undercut is answered
 // by one of our re-prices, and each costs a relist (the listing fee rate on the value still unsold), so
 // revenue per unit is after the sales tax, the listing fee and the expected relists over the horizon.
+// Rivals are counted in units of us. Under RIVAL_MODEL 'rate' they are the rivals' summed re-price rate (each
+// read off how long since the seller touched their order) over ours, so the share is the time we spend on top,
+// and the relists are the undercuts we answer at our next check; under 'decay' (the default until the
+// backtest scores the two) each seller counts a chance that decays per idle day.
 //
 // Browser: <script src="estimate.js"></script> defines `window.estimate`.
 // Node:    const estimate = require('./public/estimate.js');
@@ -47,9 +51,38 @@
 		BUY_SIDE_MARGIN: 0.10, // a day priced at or below best dest buy order * (1 + this) is a buy-order-fill day
 		RIVAL_RECENCY_DECAY: 0.75, // a seller's chance of undercutting us multiplies by this per day since they touched their order
 		RIVAL_PROXIMITY_POWER: 2,  // ...and falls off as 1 / (price multiple above the SUPPLY_BAND edge) ^ this
+		// Which rule turns the destination's sell orders into rivals. 'decay' is the rule above (a chance per
+		// seller that multiplies by RIVAL_RECENCY_DECAY per idle day); it stays the default, and the saved runs
+		// keep its figures, until the backtest says 'rate' scores better. 'rate' reads each order's idle time as
+		// its owner's re-price rate (a seller who re-prices r times a day is caught on average 1 / (2r) days
+		// after the last move), because what takes our share is time on top: a seller who re-prices four times
+		// as often is four times the competition. Any other value is read as 'decay'.
+		// (planning/2026-12-10-demand-spikes-and-idle-days/plan.md, M2)
+		RIVAL_MODEL: 'decay',
+		// Our own re-price cadence a day (the owner checks once a day). Under 'rate' the rivals are counted in
+		// units of it, the share is it over it plus the rivals' rates, and it bounds the relists: we answer at
+		// most one undercut per check.
+		OUR_REPRICES_PER_DAY: 1,
+		// The most re-prices a day one idle-time reading may claim. One reading is noisy, and a seller caught
+		// just after a move would otherwise read as a near-endless re-pricer.
+		RIVAL_RATE_CAP: 12,
+		// An idle time under this many hours reads as this. ESI's `issued` is exact, but a seller who touched
+		// their order minutes ago is not a 144-a-day machine: one move says little about the next.
+		RIVAL_MIN_IDLE_HOURS: 1,
+		// Under 'rate' an order idle longer than this many days counts 0. 1 / (2 x idle days) has a harmonic tail
+		// that never reaches the noise cutoff (60 days idle still reads 0.008 a day), so a book of stale orders
+		// would otherwise add a few tenths of a rival. 'decay' ignores it; a non-positive or non-numeric value
+		// turns the cutoff off.
+		RIVAL_MAX_IDLE_DAYS: 30,
 		ORDINARY_PRICE_DAYS: 90,
 		RECENCY_HALF_LIFE_DAYS: 30,
 		RECENT_THRESHOLD_DAYS: 10,
+		// One day is not demand; two big days are. The biggest profitable day counts at most this many times the
+		// second-biggest, so a one-off day (a contract dump, a single huge buy-out) cannot carry a type's whole
+		// demand figure, while a market that really sells in big lumps (two such days) stands as measured. The
+		// measured K=3 touches about 12 % of types (planning/2026-12-10-demand-spikes-and-idle-days/notes.md).
+		// A non-finite or non-positive value turns the cap off.
+		SPIKE_CAP_MULTIPLE: 3,
 		ignoreOneActiveSeller: false,
 		isAlwaysShow: false
 	});
@@ -160,7 +193,7 @@
 		//days priced no higher than the current best dest buy order (plus a margin) were buy-order fills
 		const isBuySideDay = (d) => destBestBuyPrice !== null && d.highest <= destBestBuyPrice * (1 + c.BUY_SIDE_MARGIN);
 		let activeDays = 0;
-		let weightedVolume = 0;
+		const profitableDays = []; //{ age, highVolume, day } of every profitable considered day
 		const destSellPrices = [];
 		const pastDays = [];
 
@@ -204,9 +237,49 @@
 
 			if (profitPerItem > 0) {
 				destSellPrices.push(sellPrice);
-				weightedVolume += recencyWeight(Math.max(1, age), c.RECENCY_HALF_LIFE_DAYS) * highVolume;
+				profitableDays.push({ age, highVolume, day });
 				activeDays++;
 			}
+		}
+
+		//The spike cap. Among the profitable days the biggest high-side volume counts at most
+		//SPIKE_CAP_MULTIPLE x the second-biggest: one day is not demand, two big days are. With fewer than two
+		//profitable days there is no runner-up, so no cap; equal top two means nothing to cut; only the biggest
+		//day can ever be cut, since every other day is at most the runner-up. The runner-up is read as at least
+		//one unit, so the cap is never below SPIKE_CAP_MULTIPLE units: a lone day of a few units on a quiet type
+		//stands, a lone day of thousands counts as a few.
+		let spikeIndex = -1;
+		let cappedVolume = 0;
+		if (Number.isFinite(c.SPIKE_CAP_MULTIPLE) && c.SPIKE_CAP_MULTIPLE > 0 && profitableDays.length >= 2) {
+			let top = 0;
+			for (let i = 1; i < profitableDays.length; i++) if (profitableDays[i].highVolume > profitableDays[top].highVolume) top = i;
+			let second = -Infinity;
+			for (let i = 0; i < profitableDays.length; i++) if (i !== top) second = Math.max(second, profitableDays[i].highVolume);
+			const limit = c.SPIKE_CAP_MULTIPLE * Math.max(1, second);
+			if (profitableDays[top].highVolume > limit) {
+				spikeIndex = top;
+				cappedVolume = limit;
+			}
+		}
+
+		let weightedVolume = 0;
+		let weightedVolumeUncapped = 0;
+		profitableDays.forEach((d, i) => {
+			const w = recencyWeight(Math.max(1, d.age), c.RECENCY_HALF_LIFE_DAYS);
+			weightedVolumeUncapped += w * d.highVolume;
+			weightedVolume += w * (i === spikeIndex ? cappedVolume : d.highVolume);
+		});
+		let spike = null;
+		if (spikeIndex >= 0) {
+			const d = profitableDays[spikeIndex];
+			const oc = d.day.order_count;
+			spike = {
+				date: d.day.date,
+				volume: d.day.volume,
+				highVolume: Math.round(d.highVolume),
+				orderCount: Number.isFinite(oc) ? oc : null,
+				countedAs: Math.round(cappedVolume)
+			};
 		}
 
 		let weightTotal = 0;
@@ -214,6 +287,8 @@
 
 		return {
 			dailyDemand: weightTotal > 0 ? weightedVolume / weightTotal : 0,
+			dailyDemandUncapped: weightTotal > 0 ? weightedVolumeUncapped / weightTotal : 0,
+			spike,
 			activeDays,
 			destSellPrices
 		};
@@ -271,9 +346,12 @@
 	//     answer; the page gets it from POST /api/market-stats), or null. It is blended in by covered time
 	//     (plan: planning/2026-11-25-export-history-columns, decisions 1 and 4): daily demand =
 	//     fV x fillsPerDay + (1 - fV) x the history model, rivals = fE x (undercutsPerDay / REPRICES_PER_RIVAL_PER_DAY)
-	//     + (1 - fE) x the per-order model, where fV and fE are the volume and events coverage fractions. A null
+	//     + (1 - fE) x the per-order model, where fV and fE are the volume and events coverage fractions. Under
+	//     RIVAL_MODEL 'rate' both parts are re-price rates a day (undercutsPerDay as it is, the model the orders'
+	//     rates read off their idle times), blended the same way and then divided by OUR_REPRICES_PER_DAY. A null
 	//     rate (nothing to blend) or a fraction of 0 leaves the model's figure; without `observed` every number
-	//     is the model's. Never mutated.
+	//     is the model's. The model's demand has the biggest day capped at SPIKE_CAP_MULTIPLE x the runner-up (calcDemand), and
+	//     observed.fillsPerDay is expected to be capped the same way, so the blend is of capped figures. Never mutated.
 	// Returns a report object, or null when there is nothing to buy (no source
 	// sell orders) or the calculation fails (the reason is logged). A recommendation of 0 units is shown
 	// as 1 unit from the cheapest source order (report.floored), filtered as 'nothing to buy'.
@@ -298,7 +376,7 @@
 			const ordinaryDays = daysAsc.filter(day => dayAge(day.date, now) <= c.ORDINARY_PRICE_DAYS);
 			const ordinaryPrice = getOrdinaryPrice(ordinaryDays) || 0;
 
-			const { dailyDemand: dailyDemandModel, activeDays, destSellPrices } = calcDemand(daysAsc, ordinaryPrice, srcBestSellPrice, destBestBuyPrice, now, c);
+			const { dailyDemand: dailyDemandModel, dailyDemandUncapped: dailyDemandModelUncapped, spike: demandSpike, activeDays, destSellPrices } = calcDemand(daysAsc, ordinaryPrice, srcBestSellPrice, destBestBuyPrice, now, c);
 
 			//observed figures (null when the type has no book log or none is passed): how much of the window
 			//each kind of figure was observed over, and the observed rates. Demand blends here, so the cap,
@@ -335,20 +413,41 @@
 			].filter(price => price !== null && Number.isFinite(price));
 			const sellPrice = sellPriceCandidates.length > 0 ? Math.min(...sellPriceCandidates) : null;
 
-			//rivals: each dest sell order's chance of undercutting us = recency (decays per idle day: an
-			//active seller notices quickly) × proximity (1 within SUPPLY_BAND above our sellPrice, then
-			//1 / multiple^POWER beyond the band edge: a seller parked far above is unlikely to chase us).
-			//Sums to an expected number of competitors; an active seller at 10x our price still counts a little.
+			//which rule reads the sell orders as rivals (RIVAL_MODEL): 'rate' or, for anything else, 'decay'
+			const rivalModel = c.RIVAL_MODEL === 'rate' ? 'rate' : 'decay';
+			const positiveOr = (value, fallback) => (Number.isFinite(value) && value > 0 ? value : fallback);
+			const ourRate = positiveOr(c.OUR_REPRICES_PER_DAY, defaultConfig.OUR_REPRICES_PER_DAY);
+			const rateCap = positiveOr(c.RIVAL_RATE_CAP, defaultConfig.RIVAL_RATE_CAP);
+			const minIdleDays = positiveOr(c.RIVAL_MIN_IDLE_HOURS, defaultConfig.RIVAL_MIN_IDLE_HOURS) / 24;
+			const maxIdleDays = positiveOr(c.RIVAL_MAX_IDLE_DAYS, Infinity);
+
+			//rivals: each dest sell order's weight = how readily its owner undercuts us × proximity (1 within
+			//SUPPLY_BAND above our sellPrice, then 1 / multiple^POWER beyond the band edge: a seller parked far above
+			//is unlikely to chase us). Under 'decay' the first factor is a chance that decays per idle day (an active
+			//seller notices quickly), and the weights sum to an expected number of competitors. Under 'rate' it is the
+			//owner's re-price rate a day read off the idle time, 1 / (2 × idle days) (a regular re-pricer is caught
+			//halfway between moves), floored at RIVAL_MIN_IDLE_HOURS and capped at RIVAL_RATE_CAP, and the weights sum
+			//to the rivals' re-price rate a day. Either way an active seller at 10x our price still counts a little.
+			//Noise of the 'rate' reading (one idle time per order): for a regular re-pricer the idle time is uniform
+			//over the gap between moves, so the reading is right at the median but high on average: a true
+			//once-a-day seller reads about 12 x 1/24 + 0.5 x ln 24 = 2.1 a day under the cap of 12 and the 1-hour
+			//floor (a 2-hour floor or a cap near 6 roughly halves that). An irregular (Poisson) re-pricer reads low
+			//instead (median about 0.72 x its rate). Against 'decay' the rate reads higher for sellers idle under
+			//about 14 h, lower between about 14 h and 9.6 days (2 days: 0.25 against 0.56), so for books whose
+			//sellers move every day or few 'rate' lowers the rivals and raises the quantity; beyond 9.6 days its
+			//1 / idle tail is longer, hence RIVAL_MAX_IDLE_DAYS. The backtest scores it; see plan M2/M3.
 			const rivalWeight = (order) => {
 				if (sellPrice === null) return 0;
 				const idleDays = Math.max(0, now.getTime() - new Date(order.issued).getTime()) / DAY_MS;
-				const recency = Math.pow(c.RIVAL_RECENCY_DECAY, idleDays);
+				const recency = rivalModel === 'rate'
+					? (idleDays > maxIdleDays ? 0 : Math.min(rateCap, 1 / (2 * Math.max(idleDays, minIdleDays))))
+					: Math.pow(c.RIVAL_RECENCY_DECAY, idleDays);
 				const multiple = order.price / (sellPrice * (1 + c.SUPPLY_BAND));
 				const proximity = multiple <= 1 ? 1 : Math.pow(1 / multiple, c.RIVAL_PROXIMITY_POWER);
 				const weight = recency * proximity;
 				return weight < 0.001 ? 0 : weight; // noise cutoff
 			};
-			const rivalsModel = destSellOrders.reduce((acc, order) => acc + rivalWeight(order), 0);
+			const rivalWeightSum = destSellOrders.reduce((acc, order) => acc + rivalWeight(order), 0);
 
 			//rivals counts competing sellers, so the book log's undercut events are turned into sellers: an active
 			//rival undercuts about REPRICES_PER_RIVAL_PER_DAY times a day. (A negative rate from a damaged log counts
@@ -356,16 +455,34 @@
 			//events were observed over. It needs neither the walk nor days to clear, so it is known before the walk.
 			//(A rate of 0 means rivals never re-price: the undercuts cannot be read as sellers, so the model stands alone
 			//and the relists below come to nothing.)
+			//Under 'rate' the undercuts a day already are the rivals' re-price rate, the model's own unit, so they
+			//blend as they are; the blend is then divided by our own rate, so rivals (and both parts in the report)
+			//stay in units of us. REPRICES_PER_RIVAL_PER_DAY is not read under 'rate'.
 			const repricesPerDay = Number.isFinite(c.REPRICES_PER_RIVAL_PER_DAY) && c.REPRICES_PER_RIVAL_PER_DAY > 0 ? c.REPRICES_PER_RIVAL_PER_DAY : 0;
-			const rivalsObserved = observed && Number.isFinite(observed.undercutsPerDay) && repricesPerDay > 0
-				? Math.max(0, observed.undercutsPerDay) / repricesPerDay
-				: null;
-			const rivals = rivalsObserved !== null && fE > 0
-				? fE * rivalsObserved + (1 - fE) * rivalsModel
-				: rivalsModel;
+			let rivalsModel, rivalsObserved, rivals, rivalRate;
+			if (rivalModel === 'rate') {
+				const rateObserved = observed && Number.isFinite(observed.undercutsPerDay)
+					? Math.max(0, observed.undercutsPerDay)
+					: null;
+				rivalRate = rateObserved !== null && fE > 0
+					? fE * rateObserved + (1 - fE) * rivalWeightSum
+					: rivalWeightSum;
+				rivalsModel = rivalWeightSum / ourRate;
+				rivalsObserved = rateObserved === null ? null : rateObserved / ourRate;
+				rivals = rivalRate / ourRate;
+			} else {
+				rivalsModel = rivalWeightSum;
+				rivalsObserved = observed && Number.isFinite(observed.undercutsPerDay) && repricesPerDay > 0
+					? Math.max(0, observed.undercutsPerDay) / repricesPerDay
+					: null;
+				rivals = rivalsObserved !== null && fE > 0
+					? fE * rivalsObserved + (1 - fE) * rivalsModel
+					: rivalsModel;
+			}
 
 			//our share of the station's sell-side demand: each rival undercuts us and we undercut back, so the
-			//rivals + 1 sellers take turns at the front of the book and each sells about an equal part
+			//rivals + 1 sellers take turns at the front of the book and each sells about an equal part. Under 'rate'
+			//the same formula is the time we spend on top: our rate / (our rate + the rivals' summed rates).
 			const share = 1 / (1 + rivals);
 
 			//expected relists: every undercut over the horizon is answered by one of our re-prices, each at the
@@ -375,7 +492,12 @@
 			//revenue here, before the walk, so the marginal ROI stop, the 1-unit floor and every per-item figure see
 			//what we net. (calcDemand's profitable-day test keeps its own revenue without relists: it asks whether
 			//a day's trades were profitable at all, not what we would net.)
-			const expectedRelists = rivals * repricesPerDay * c.DAYS_TO_COMPLETE;
+			//Under 'rate' we answer an undercut at our next check, so of our OUR_REPRICES_PER_DAY checks a day the
+			//ones that find us undercut (a Poisson chance 1 - e^(-R / our rate)) relist: about R a day while the
+			//rivals' rate R is small, never more than our own checks.
+			const expectedRelists = rivalModel === 'rate'
+				? c.DAYS_TO_COMPLETE * ourRate * (1 - Math.exp(-rivalRate / ourRate))
+				: rivals * repricesPerDay * c.DAYS_TO_COMPLETE;
 			const grossRevenuePerItem = sellPrice === null ? 0 : sellPrice * (1 - c.SELL_TAX);
 			const relistCostPerItem = sellPrice === null
 				? 0
@@ -536,6 +658,8 @@
 				daysToClear: daysToClearRaw === null ? null : round2(daysToClearRaw),
 				daysOfSupply: daysOfSupplyRaw === null ? null : round2(daysOfSupplyRaw),
 				rivals: round2(rivals),
+				//the rule the rivals were read by ('decay' or 'rate'; an unknown RIVAL_MODEL reads as 'decay')
+				rivalModel,
 				share: round3(share),
 				//the relists as charged off revenue per item (capped at the item's net), and the re-prices over the
 				//horizon they stand for
@@ -547,6 +671,11 @@
 				observedFractionEvents: round2(fE),
 				observedFractionVolume: round2(fV),
 				dailyDemandModel: round2(dailyDemandModel),
+				//the same without the spike cap, and the day the cap cut (null when none): the page can say what moved
+				dailyDemandModelUncapped: round2(dailyDemandModelUncapped),
+				demandSpike,
+				dailyDemandObservedUncapped: observed && Number.isFinite(observed.fillsPerDayUncapped) ? round2(observed.fillsPerDayUncapped) : null,
+				fillSpike: observed && observed.fillSpike ? observed.fillSpike : null,
 				dailyDemandObserved: dailyDemandObserved === null ? null : round2(dailyDemandObserved),
 				rivalsModel: round2(rivalsModel),
 				rivalsObserved: rivalsObserved === null ? null : round2(rivalsObserved),

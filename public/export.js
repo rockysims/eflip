@@ -168,7 +168,8 @@ const createStatsFetcher = ({ regionId, stationId, windowDays, signal = null, lo
 	path: '/api/market-stats',
 	what: 'market stats',
 	offNote: 'observed figures off for this run',
-	bodyOf: (entries) => ({ regionId, stationId, windowDays, types: entries.map(({ typeId, extra }) => ({ typeId, ordersPerDay: extra })) }),
+	// spikeCapMultiple: the estimate's default, which is the figure the run's estimate uses (the page has no other config)
+	bodyOf: (entries) => ({ regionId, stationId, windowDays, spikeCapMultiple: estimate.defaultConfig.SPIKE_CAP_MULTIPLE, types: entries.map(({ typeId, extra }) => ({ typeId, ordersPerDay: extra })) }),
 	signal,
 	log
 });
@@ -919,6 +920,29 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 		const above = listingAbovePct(rep);
 		return `; the recent-trade cap ${mil(rep.recentTradeCapMil)} set the sell price, the listing is ${mil(rep.listPriceMil)}${above === null ? '' : ` (${above} above)`}`;
 	};
+	// The spike cap's words (M1, decision 19), appended to the tooltips of the quantity, the daily profit and the days
+	// to clear: the history day the cap cut ("biggest day 2026-11-18: 75,455 units in 12 trades, counted as 900 (3× the
+	// next-biggest day)") and the book-log sample pair it cut ("biggest observed fill 300 units (11-19 14:00-15:00 UTC),
+	// counted as 15"). '' when nothing was cut; no new mark on the cell (docs/ui-decisions).
+	const utcMinute = (iso) => iso.slice(5, 16).replace('T', ' ');
+	const spanWords = (from, to) => {
+		const a = utcMinute(from);
+		const b = utcMinute(to);
+		return a.slice(0, 5) === b.slice(0, 5) ? `${a}–${b.slice(6)} UTC` : `${a} – ${b} UTC`;
+	};
+	const spikeWords = (r) => {
+		const rep = r.report;
+		const parts = [];
+		const day = rep.demandSpike;
+		if (day) {
+			const trades = typeof day.orderCount === 'number' ? ` in ${nf.format(day.orderCount)} trade${day.orderCount === 1 ? '' : 's'}` : '';
+			parts.push(`biggest day ${day.date}: ${nf.format(day.volume)} units${trades}, counted as ${nf.format(day.countedAs)} (${cfg.SPIKE_CAP_MULTIPLE}\u00d7 the next-biggest day)`);
+		}
+		const fill = rep.fillSpike;
+		if (fill) parts.push(`biggest observed fill ${nf.format(fill.units)} units (${spanWords(fill.from, fill.to)}), counted as ${nf.format(fill.countedAs)}`);
+		return parts.length === 0 ? '' : `; ${parts.join('; ')}`;
+	};
+	const SPIKE_HELP = `Demand counts a type's biggest day at most ${cfg.SPIKE_CAP_MULTIPLE}\u00d7 its next-biggest (and the biggest observed fill likewise): one big day is not demand; the tooltip names a day that was cut`;
 	// What bound the recommended quantity (the factor-1 report `base`): the demand cap and the limit that cut it.
 	const recommendedClause = (base, minRoi) => {
 		const head = `Demand cap ${nf.format(base.horizonVolume)} (${base.dailyDemand}/day × share ${base.share} × ${runDaysToComplete} days)`;
@@ -993,8 +1017,8 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 		{ key: 'select', label: '', sort: (r) => selected.has(r.typeId) ? 1 : 0, help: 'checked rows are always shown, summed in the totals and included in Copy orders. Greyed rows are stocked items.' },
 		{ key: 'name', label: 'name', sort: (r) => r.name.toLowerCase(), text: true, help: 'dim rows were filtered out; hover the name for the reason' },
 		{ key: 'dailyProfitMil', label: 'daily profit', val: (r) => num(r.report.dailyProfitMil), fmt: fmtMil,
-			help: `profit on the quantity ÷ max(days to clear, 1), in millions. Red when outside the column's min/max (the default min is the old filter limit, 1M/day). ${BLENDED_HELP}`,
-			tip: (r) => `${mil(r.report.profitPerItemMil)} profit/item × ${nf.format(orderQty(r))} = ${mil(Math.round(r.report.profitPerItemMil * r.report.volume * 100) / 100)}, over max(${r.report.daysToClear ?? '?'} days to clear, 1)`,
+			help: `profit on the quantity ÷ max(days to clear, 1), in millions. Red when outside the column's min/max (the default min is the old filter limit, 1M/day). ${SPIKE_HELP}. ${BLENDED_HELP}`,
+			tip: (r) => `${mil(r.report.profitPerItemMil)} profit/item × ${nf.format(orderQty(r))} = ${mil(Math.round(r.report.profitPerItemMil * r.report.volume * 100) / 100)}, over max(${r.report.daysToClear ?? '?'} days to clear, 1)${spikeWords(r)}`,
 			mark: demandMark },
 		{ key: 'dailyProfitAtListingMil', label: 'daily profit at listing', val: (r) => num(r.report.dailyProfitAtListingMil), fmt: fmtMil,
 			help: `profit on the quantity at the listing price (cheapest destination listing − 0.01) ÷ max(days to clear, 1), in millions. Same quantity and days to clear as daily profit; only the price differs. Blank without a destination listing, and without demand to set a pace (no days to clear). ${BLENDED_HELP}`,
@@ -1026,11 +1050,11 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 			} },
 		{ key: 'factor', label: 'factor', val: (r) => r.factor, help: 'multiplier on the recommended quantity. The row is re-estimated for ceil(recommended × factor), bought for real up the source book. Clear a row\'s factor to follow the global factor again' },
 		{ key: 'qty', label: 'quantity', val: orderQty, fmt: fmtNum,
-			help: () => `recommended × factor, bought for real up the source book, so cost/item, ROI, the order totals, days to clear and daily profit are for this quantity. Recommended = ${runDaysToComplete} days of demand × your share, bought while each order still clears ${runMinRoi}x ROI; a factor above 1 buys past that floor. Your share is your part of the station's sell-side demand, 1 ÷ (1 + rivals): each rival undercuts you and you undercut back, so the rivals + 1 sellers take turns at the front (rivals: the expected undercutters, see the rivals column). Stock already listed there is not subtracted: you list below it. The cell tooltip names the limit that bound. When nothing is worth buying the row shows 1 unit so its figures are real, filtered as 'nothing to buy'`,
+			help: () => `recommended × factor, bought for real up the source book, so cost/item, ROI, the order totals, days to clear and daily profit are for this quantity. Recommended = ${runDaysToComplete} days of demand × your share, bought while each order still clears ${runMinRoi}x ROI; a factor above 1 buys past that floor. Your share is your part of the station's sell-side demand, 1 ÷ (1 + rivals): each rival undercuts you and you undercut back, so the rivals + 1 sellers take turns at the front (rivals: the expected undercutters, see the rivals column). Stock already listed there is not subtracted: you list below it. The cell tooltip names the limit that bound. ${SPIKE_HELP}. When nothing is worth buying the row shows 1 unit so its figures are real, filtered as 'nothing to buy'`,
 			tip: (r) => {
 				const base = r.base;
 				const baseWord = base.floored ? 'shown' : 'recommended'; // a floored base recommends nothing
-				if (r.report === base) return `${nf.format(base.volume)} ${baseWord} × factor ${r.factor}. ${recommendedClause(base, r.minRoi)}`;
+				if (r.report === base) return `${nf.format(base.volume)} ${baseWord} × factor ${r.factor}. ${recommendedClause(base, r.minRoi)}${spikeWords(r)}`;
 				const target = Math.ceil(base.volume * r.factor);
 				const bought = r.report.volume;
 				const outcome = bought >= target
@@ -1038,7 +1062,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 					: r.report.stopReason === 'cost'
 						? `; only ${nf.format(bought)} bought: the ${COST_LIMIT / 1e9}B spend cap`
 						: `; only ${nf.format(bought)} bought: the source station lists no more units`;
-				return `${nf.format(target)} = ${nf.format(base.volume)} ${baseWord} × factor ${r.factor}${outcome}. Recommended: ${recommendedClause(base, r.minRoi)}`;
+				return `${nf.format(target)} = ${nf.format(base.volume)} ${baseWord} × factor ${r.factor}${outcome}. Recommended: ${recommendedClause(base, r.minRoi)}${spikeWords(r)}`;
 			},
 			mark: shareMark },
 		{ key: 'daysOfSupply', label: 'days of supply left', val: (r) => num(r.report.daysOfSupply), fmt: fmtRoi,
@@ -1096,7 +1120,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 			tip: (r) => `${fmtTotal(orderRevenue(r))} − ${fmtTotal(orderCost(r))}` },
 		{ key: 'daysToClear', label: 'days to clear', val: (r) => num(r.report.daysToClear), fmt: fmtRoi,
 			help: `quantity ÷ (demand per day × your share), where your share of the station's sell-side demand is 1 ÷ (1 + rivals). Red when beyond the days-to-clear horizon`,
-			tip: (r) => `${nf.format(r.report.volume)} ÷ (${r.report.dailyDemand}/day × share ${r.report.share})`,
+			tip: (r) => `${nf.format(r.report.volume)} ÷ (${r.report.dailyDemand}/day × share ${r.report.share})${spikeWords(r)}`,
 			mark: shareMark },
 		{ key: 'soldBefore', label: 'sold before', val: (r) => r.soldBefore ? num(r.soldBefore.units) : null, fmt: fmtNum,
 			help: `units of this type your linked characters sold at the destination in the last ${SOLD_BEFORE_DAYS} days; blank when none. The tooltip gives the sales, the realized net margin per unit and the median days on market`,

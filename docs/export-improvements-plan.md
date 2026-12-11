@@ -624,6 +624,112 @@ Fixtures are small hand-written order/history arrays.
     daily profit (demand observed) sits on daily profit at listing too, since its
     days to clear follow the same demand; ROI at listing has none, like ROI.
 
+19. **The spike cap** (2026-12-10; planning/2026-12-10-demand-spikes-and-idle-days,
+    M1). Rocky's ask: "one anomalously big purchase(s) spike (and one giant sale
+    anomaly is not indicative of further sales)". One big day is not demand; two
+    big days are. **The rule** (`defaultConfig.SPIKE_CAP_MULTIPLE = 3`; a
+    non-finite or ≤ 0 value turns it off): among the profitable considered days
+    of the 30-day history, the biggest day's high-side volume counts at most
+    3 × the runner-up's, before the recency weighting (`calcDemand`); the same on
+    the book log's side, where the sample pair with the most fills counts at most
+    3 × the next-biggest pair (`computeMarketStats`, option `spikeCapMultiple`,
+    which the page sends from the same config). Both sides read the runner-up as
+    at least 1 unit, so a lone day of a few units on a quiet type is never cut
+    below 3 units, and with fewer than two days (pairs) nothing is capped. Only
+    the biggest day (pair) can be cut. The price side is untouched. **Why 3**
+    (notes.md §2–3, this Mac's store, 332 types): the biggest day was at least 4×
+    the mean of the others for 45 % of types and at least 30 % of the whole
+    30-day volume for 12 %, so some rule is needed; "at most 2× the next-biggest"
+    touches 22 % of types, "3×" 12 % (3 % lose more than 30 % of their 30-day
+    volume; the tenth-percentile type keeps 98 %), against 36 % and 58 % for the
+    rules built on the mean or the trade size, which clip legitimately lumpy
+    demand. The backtest's uncapped metric (below) says whether 2 or 3 fits.
+    **The report** carries the cut and the uncut figures: `dailyDemand` is the
+    capped blend; `dailyDemandModelUncapped` and `dailyDemandObservedUncapped`
+    (null without observation) are its two parts without the cap; `demandSpike`
+    is null or `{date, volume, highVolume, orderCount, countedAs}` (the history
+    day cut) and `fillSpike` null or `{from, to, units, countedAs}` (the pair).
+    **The words**: no new mark on any cell. The tooltips of quantity, daily
+    profit and days to clear end with, when a day was cut, "; biggest day
+    2026-11-18: 75,455 units in 12 trades, counted as 900 (3× the next-biggest
+    day)" ("in N trades" is left out when the history day has no order count),
+    and when a pair was cut, "; biggest observed fill 300 units (11-19
+    14:00–15:00 UTC), counted as 15" (both dates when the pair spans midnight);
+    both can appear. The quantity and daily profit helps say "Demand counts a
+    type's biggest day at most 3× its next-biggest (and the biggest observed fill
+    likewise): one big day is not demand; the tooltip names a day that was cut"
+    (docs/ui-decisions/2026-12-10--copy--the-spike-cap-shows-in-tooltips-not-a-mark.md).
+    **What the run saves**: `dailyDemandModelUncapped` and
+    `dailyDemandObservedUncapped` join the prediction fields (the copied rows and
+    the recommendation, so the predictions too); the prediction entries gain
+    `demandSpike` and `fillSpike` (objects or null; `lib/runs.js` checks the exact
+    keys) and `observedFractionVolume` (the fV the estimate blended with, which
+    the backtest needs); a run from an older page saves them as null. **The
+    backtest** (`scripts/backtest.js`): the demand block keeps the capped ratio
+    "market volume ÷ predicted demand" and adds "market volume ÷ predicted
+    demand, uncapped", formed as fV × dailyDemandObservedUncapped + (1 − fV) ×
+    dailyDemandModelUncapped (the model figure when nothing was observed); runs
+    from before the cap do not count in it. `POST /api/market-stats` accepts an
+    optional `spikeCapMultiple` (a finite number, 0 turns the cap off; anything
+    else is a 400).
+
+20. **Rivals as a re-price rate (behind `RIVAL_MODEL`)** (2026-12-10/11;
+    planning/2026-12-10-demand-spikes-and-idle-days, M2). Rocky's rule, in his
+    words: "time on top is what matters so an opposing seller willing to update
+    4 times as often is 4 times the competition". **Why the observed term already
+    is that model and the per-order one is not**: the book log's undercuts a day
+    are a count of how often the book was re-priced under us, a rate, and the
+    share 1 ÷ (1 + rivals) with rivals in units of us is the time we spend on top.
+    The per-order model gives each seller a chance that decays per idle day
+    (`RIVAL_RECENCY_DECAY` 0.75), so a seller who re-prices four times a day
+    counts about the same as one who re-prices once; it counts sellers, not
+    re-prices. **The `'rate'` rule**: each destination sell order's rate a day is
+    `min(RIVAL_RATE_CAP, 1 ÷ (2 × max(idle days, RIVAL_MIN_IDLE_HOURS ÷ 24)))`
+    (a regular re-pricer is caught halfway between moves), 0 beyond
+    `RIVAL_MAX_IDLE_DAYS`, times the same proximity weight as before; R is their
+    sum, blended with the observed `undercutsPerDay` by the events coverage as
+    before; `rivals = R ÷ OUR_REPRICES_PER_DAY` and `share = 1 ÷ (1 + rivals) =
+    ours ÷ (ours + theirs)`. The four constants: `OUR_REPRICES_PER_DAY = 1` (the
+    owner checks once a day), `RIVAL_RATE_CAP = 12` a day, `RIVAL_MIN_IDLE_HOURS =
+    1` (an idle time under it reads as it), `RIVAL_MAX_IDLE_DAYS = 30` (the
+    1 ÷ idle tail is harmonic: 60 days idle would still read 0.008 a day). **The
+    relists** under `'rate'`: `expectedRelists = DAYS_TO_COMPLETE × OUR × (1 −
+    e^(−R ÷ OUR))`: we answer an undercut at our next check, so about R × H while
+    R is small and never more than our own checks (OUR × H); `'decay'` keeps
+    rivals × 1 a day × H. **The noise of one idle-time reading** (the comment above
+    `rivalWeight` in `estimate.js`): for a regular re-pricer the idle time is
+    uniform over the gap between moves, so the reading is right at the median but
+    high on average (a true once-a-day seller reads about 2.1 a day under the cap
+    of 12 and the 1-hour floor; a 2-hour floor or a cap near 6 roughly halves
+    that); an irregular (Poisson) re-pricer reads low (median about 0.72 × its
+    rate). Against `'decay'` the rate reads higher for sellers idle under about
+    14 h and lower between about 14 h and 9.6 days (2 days: 0.25 against 0.56),
+    so for books whose sellers move every day or few `'rate'` lowers the rivals
+    and raises the quantity. **Which rule is live**: `RIVAL_MODEL: 'decay'` stays
+    the default (saved runs and the page keep today's figures, byte-identical,
+    and no page words change) until the backtest's comparison says otherwise
+    (M3's second read, after 2026-12-16); then a small follow-up flips the
+    default and lands the rivals and share words and the saved runs' meaning
+    changes with it. Any other value reads as `'decay'`. **The report** carries
+    `rivalModel` (`'decay'` or `'rate'`), the rule the rivals were read by.
+    **The backtest** (`scripts/backtest.js`, `public/backtest-calc.js`
+    `reEstimate`): each scored copied row is estimated again under `'rate'` from
+    its saved market context (the books at the copy and the destination history)
+    at the run's `reportGeneratedAt`, with the run's saved fees, floor and horizon
+    and the observed figures the row kept (coverage fractions, observed fill
+    rate, observed undercuts), so the demand is the saved one and only the rivals
+    rule differs; a run without context (older, or trimmed by the storage budget)
+    is left out of those lines. Three lines follow the quantity metrics:
+    "sold ÷ recommended, rivals as decay (re-estimated)" (the same re-estimate
+    under `'decay'`, so the two rules are read from the same rebuilt inputs),
+    "sold ÷ recommended, rivals as a rate" (units sold ÷ the `'rate'`
+    recommendation) and "predicted share, rivals as a rate", their n counting only
+    the rows re-estimated. Two header lines report how many rows were re-estimated
+    and how many of them reproduce their saved recommendation under `'decay'`
+    (exactly, and within one unit), naming up to three that do not: the context
+    saves no clock, `COST_LIMIT` or `isAlwaysShow`, so a mismatch there is read
+    before the comparison is.
+
 ## Gates
 
 - `node --test test/estimate.test.js` passes (Node 22+ treats the argument as a glob, so a bare directory does not work).
