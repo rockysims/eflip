@@ -50,17 +50,23 @@ until the backtest or Rocky's experience says it matters), the price-side cap, t
 too recently" filter (removed at Rocky's ask on 2026-11-25; not restored unless he says so),
 tuning `REPRICES_PER_RIVAL_PER_DAY`, the insights and results pages.
 
-## Decisions to confirm with Rocky before P1.1 (defaults in bold)
+## Decisions (notes.md §6)
 
-1. Spike rule: **A, a day ≤ K × the next-biggest day, K = 3**; or K = 2 (notes.md §3 has both).
-2. Where the cap shows: **the quantity, daily profit and days-to-clear tooltips name the day and the
-   cut; no new cell mark** (red stays for limits, the dotted underline for the blend); or a visible
-   marker on the quantity cell when a cap fired (a UI ruling file either way).
-3. Observed fills: **left as they are**; or cap them in the same step.
-4. Idle: **(c) observed rivals become a seller count, with an `'off'` switch**; or (b) the blend off
-   for good; or (a) the old filter back as a red cell that hides nothing.
-5. Confirm the diagnosis: were the rows that looked wrong ones whose rivals exceeded the sellers you
-   could see in game?
+Settled 2026-12-10: K = 3 (Q1); the cap shows in the tooltips, no new cell mark (Q2); the observed
+fills are capped too (Q3); the observed rivals keep counting re-prices, because time on top is what
+matters and a seller who re-prices four times as often is four times the competition (Q4; the
+"sellers" proposal is withdrawn); the work moves to master (Q6, M0).
+
+Open (notes.md §7): whether "days idle in the formulas" means the per-order rivals weight becoming a
+re-price rate read off each order's idle time (M2 below is a sketch until Rocky confirms), and Rocky's
+own re-price cadence, which that model needs as a constant.
+
+## M0 — retire `feature/export-rework`
+
+One PR on GitHub, feature/export-rework → master, merged by Rocky (master only ever receives PR
+merges). Then: new worktrees come from master; the live machine's checkout switches to master; this
+branch rebases or merges onto master and goes to master by its own PR when green. Memory and
+CLAUDE.md's "claude/* merges into feature/*" line are updated to match. Nothing in the code.
 
 ## M1 — the spike cap
 
@@ -85,13 +91,28 @@ gate: Fable reads the estimate diff and the tooltip words before P1.2 is merged.
   holds no spike; assert either way). Worked example: days of 300, 250, 200 and one of 75,455 →
   the big day counts 900.
 
+### P1.1b `public/market-stats.js`, `test/market-stats.test.js` (the observed fills)
+
+- The same rule on the book log: over the volume-covered sample pairs of the window, the pair with
+  the most fills counts at most `SPIKE_CAP_MULTIPLE` × the next-biggest pair (`computeMarketStats`
+  takes the multiple as an option; the page passes the run's). Pairs are of uneven length (five-minute
+  watch samples beside hourly ones), so P1.1b's design note says whether to compare raw units or
+  units per hour of the pair; raw units unless the tests show a watch-sampled type being clipped
+  wrongly. `vanishedUnitsPerDay` is reported beside and not blended, so it is not capped.
+- Returns `fillsPerDay` (capped), `fillsPerDayUncapped` and `fillSpike` (`null`, or `{from, to,
+  units, countedAs}`); the estimate blends the capped figure and reports `dailyDemandObservedUncapped`
+  and `fillSpike` beside `demandSpike`.
+- Tests: one 300-unit drop among pairs of 0–5 is counted as 15; two big pairs stand; a window of one
+  covered pair is never capped; multiple 0 restores today's figures.
+
 ### P1.2 page words, persistence, backtest, docs (`public/export.js`, `public/export-persist.js`, `lib/runs.js`, `public/backtest-calc.js`, `scripts/backtest.js`, docs)
 
 - Quantity, daily profit and days-to-clear tooltips gain, when `demandSpike` is set: "biggest day
-  2026-11-18: 75,455 units in 12 trades, counted as 900 (3× the next-biggest day)". The quantity
-  help and the daily profit help say the rule in one sentence.
-- `PREDICTION_FIELDS` gains `dailyDemandUncapped`; the prediction entry gains `demandSpike` (object
-  or null; `lib/runs.js` validates its shape, older runs without it still load). Run-file shape in
+  2026-11-18: 75,455 units in 12 trades, counted as 900 (3× the next-biggest day)", and when
+  `fillSpike` is set: "biggest observed fill 300 units (11-19 14:00–15:00), counted as 15". The
+  quantity help and the daily profit help say the rule in one sentence.
+- `PREDICTION_FIELDS` gains `dailyDemandUncapped`; the prediction entry gains `demandSpike` and
+  `fillSpike` (object or null; `lib/runs.js` validates its shape, older runs without it still load). Run-file shape in
   README.
 - `backtest-calc.js` `demandScore` reports the market volume ÷ predicted demand for both the capped
   and the uncapped figure (two metric lines), so the live machine's report says which K fits.
@@ -99,40 +120,32 @@ gate: Fable reads the estimate diff and the tooltip words before P1.2 is merged.
 - `docs/export-improvements-plan.md` decision 19 (the rule, the fields, the words);
   `README.md` (the export page's demand sentence); a `docs/ui-decisions/` file for Q2's ruling.
 
-## M2 — observed rivals as sellers
+## M2 — "days idle" as a re-price rate (sketch; confirm notes.md §7 first)
 
-Size sm–md. Agents: opus for P2.1 (hourly-sample subtleties in the paths), sonnet for P2.2.
-Review gate: Fable reads the market-stats diff and the worked examples before P2.2.
+Size sm. Agent: opus (the noise of a one-shot rate estimate needs judgment). Review gate: Fable
+reads the worked examples before any page words change.
 
-### P2.1 `public/market-stats.js`, `test/market-stats.test.js`, `public/estimate.js`, `test/estimate.test.js`
-
-- `computeMarketStats` returns `activeSellersObserved`: the number of distinct station sell orders
-  with at least one counted event in the window (a re-price while in band, or a first entry below
-  the previous sample's best), counted exactly where `repriceEvents` and `undercuts` are counted
-  today, each order once. `null` when the events coverage is 0.
-- `estimate.js`: `defaultConfig.OBSERVED_RIVALS = 'sellers'` (`'events'` keeps today's rate rule,
-  `'off'` disables the rivals blend; `fE` then reads 0 for the mark). With `'sellers'`,
-  `rivalsObserved = observed.activeSellersObserved` (a count; `REPRICES_PER_RIVAL_PER_DAY` keeps
-  its role in `expectedRelists`). The blend by `fE` is unchanged.
-- Tests: one order re-pricing four times over a covered day → 1 seller; two orders → 2; none → 0
-  and `censored`; an order that only moved inside an uncovered gap is not counted; `'events'`
-  reproduces today's figures exactly; `'off'` gives `rivalsModel` and `observedFractionEvents` 0;
-  the share and quantity worked examples of planning/2026-11-29 under the new rule.
-
-### P2.2 page words, docs (`public/export.js`, docs)
-
-- The rivals help: observed rivals are "the sellers the book log saw move their price in the
-  observed part of the window" (not undercuts a day). `BLENDED_HELP` unchanged. Nothing changes in
-  the saved run's keys (`rivalsObserved` keeps its name; its meaning is recorded).
-- `docs/export-improvements-plan.md` decision 20; README; the avg days idle ruling file gains a
-  line that the column stays information.
+- `defaultConfig`: `OUR_REPRICES_PER_DAY` (Rocky's cadence; replaces the implicit 1 in
+  `REPRICES_PER_RIVAL_PER_DAY`'s role as "our rate"), `RIVAL_RATE_CAP` (12 a day), `RIVAL_MIN_IDLE_HOURS`
+  (1). `rivalWeight = proximity × min(RIVAL_RATE_CAP, 1 ÷ (2 × max(idleDays, minIdle))) ÷ OUR_REPRICES_PER_DAY`.
+  `RIVAL_RECENCY_DECAY` goes (or stays as a `'decay'` mode behind a `RIVAL_MODEL` config so the backtest
+  can score both: decide at planning).
+- `rivalsObserved = undercutsPerDay ÷ OUR_REPRICES_PER_DAY` (unchanged in form); `expectedRelists`
+  uses the same constant. The blend is unchanged.
+- Tests: idle 12 h → 1 rival; 3 h → 4; 10 days → 0.05; 5 min reads as 1 h → 12 (the cap); the
+  share and quantity worked examples of planning/2026-11-29 re-stated; `'decay'` mode reproduces
+  today's figures exactly.
+- Page: the rivals help says the rule ("each seller's chance is their re-price rate, read off how
+  long since they touched their order, against yours"); docs decision 20.
 
 ## M3 — the live check (Rocky, with Fable)
 
-After M1 and M2 are on `feature/export-rework` and the live machine has pulled them: a few days of
-runs, then `node scripts/backtest.js --since 2026-11-29` there (the 2026-12-20 reminder already
-set). Read: the demand ratio capped vs uncapped (choose K), the relist share and quantity verdicts
-under `'sellers'` vs the saved runs' `'events'`. Decide K and the rivals rule; amend here.
+Two reads. First, now, before M1: `node scripts/backtest.js --since 2026-11-29` on the live machine
+(eleven days of runs) to see what slowed the turnover (notes.md §6, Q5): the demand ratio (spikes),
+the `old` vs `plan` filter verdicts (the relaxed restrictions), the relist share (competition).
+Second, after M1 and M2 are on master and the live machine has pulled them: a few more days of runs,
+the same command (the 2026-12-20 reminder). Read the demand ratio capped vs uncapped (confirm K) and
+the quantity verdicts under the new rivals rule. Amend here.
 
 ## Files
 

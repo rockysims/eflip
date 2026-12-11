@@ -117,3 +117,56 @@ weight instead).
 The report keeps the uncapped demand and the spike facts (date, volume, order_count, what it was
 counted as), the tooltip says them, and the saved run carries them, so the backtest can score the
 capped and the uncapped figure side by side and the live machine's runs decide K.
+
+## 6. Rocky's answers (2026-12-10, second round)
+
+- Q1 K = 3, Q2 tooltips only: as proposed.
+- Q3: cap the observed fills too.
+- Q4, on §4 (c): "I think one fifth share is actually correct because time on top is what matters so
+  an opposing seller willing to update 4 times as often is 4 times the competition." So (c) is
+  dropped: observed rivals keep counting re-prices, not sellers. See §7.
+- Q5: not rows with too many rivals; "a considerably slower turnover rate for a lot of my recent
+  batches since the recent relaxing of some restrictions (to get a wider selection of candidates)".
+  The relaxations: the "seller updated too recently" filter gone (2026-11-25); "too much
+  competition" gone, the active-days minimum 0.2 → 0.1, no destination sellers no longer a reject,
+  Fuzzwork rejects re-tested (2026-11-29). The backtest's `old` / `plan` filter variants score
+  exactly this difference, and its demand ratio says whether the demand (spikes) or the share
+  (competition) is the over-estimate: run it on the live machine (`--since 2026-11-29`) before
+  choosing which lever to pull hardest.
+- Q6: retire `feature/export-rework`; master becomes the branch we work from. Checked 2026-12-10:
+  origin/master is wholly inside feature/export-rework (113 commits ahead, 0 behind; the courier
+  batch branch is merged; local = origin). The rule "main only receives merges from PRs on GitHub"
+  stands, so the move is one PR, feature/export-rework → master, merged by Rocky on GitHub.
+- "Don't start implementation quite yet."
+
+## 7. Time on top: the share model Rocky states, and where "days idle" fits
+
+Rocky's rule: competition is proportional to how often a rival re-prices, because what matters is
+the fraction of the time our order is on top. Written out:
+
+    share = our re-price rate ÷ (our re-price rate + Σ rivals' re-price rates)
+
+with each rival's rate scaled by proximity as today. The observed term already is this model:
+`rivals = undercutsPerDay ÷ REPRICES_PER_RIVAL_PER_DAY` with the constant 1 means "our rate is one
+a day", and `share = 1 ÷ (1 + rivals)` is the formula above. So the book log side honours the
+argument and keeps counting events. "Avg days idle" is the inverse of the observed re-price rate
+(covered days ÷ re-prices), so it is in the formulas already, through its sibling; it stays a column
+of information.
+
+The side that does NOT see frequency is the per-order model (`rivalWeight = 0.75^idleDays ×
+proximity`): a seller touched 3 h ago weighs 0.97 and one touched 12 h ago 0.87, both "about one
+rival", where by time on top they are about 4 a day and 1 a day, four to one. This is the place
+where "days idle takes its place in the formulas" means something concrete: each order's idle time
+is a one-shot reading of its owner's re-price rate. A seller who re-prices regularly r times a day
+is caught, at a random moment, an average 1 ÷ (2r) days after the last move, so
+
+    rate ≈ 1 ÷ (2 × idleDays)            (capped: RIVAL_RATE_CAP, say 12 a day; idle under 1 h reads as 1 h)
+    rivalWeight = proximity × rate ÷ OUR_REPRICES_PER_DAY
+
+The model and the observed term are then in the same unit (re-prices a day) and the blend compares
+like with like. A seller idle 10 days reads 0.05 a day, nearly nothing, as today; one idle 12 h
+reads 1, as today; one idle 3 h reads 4 where today it reads 0.97. Caveats: one reading per order is
+noisy, so the cap and the floor matter, and `OUR_REPRICES_PER_DAY` (Rocky's own cadence; 1 today,
+implicit) becomes an explicit run constant that `expectedRelists` should share. To confirm with
+Rocky before it is planned in detail: is this the "days idle in the formulas" he means, and how often
+does he actually re-price (once a day, or several times)?
