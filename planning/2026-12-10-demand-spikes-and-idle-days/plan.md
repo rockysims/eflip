@@ -71,7 +71,7 @@ machine's checkout switches to master (its shell still showed feature/export-rew
 "claude/* merges into feature/*" line is Rocky's to reword. This branch descends from 2a777d4 and
 goes to master by its own PR when green. Memory updated.
 
-## M1 — the spike cap
+## M1 — the spike cap (done 2026-12-11: 2cee2ac, 3adbb61; the runner-up reads as at least 1 unit, notes.md §11)
 
 Size sm. Agents: sonnet for P1.1 (a bounded rule with worked numbers), sonnet for P1.2. Review
 gate: Fable reads the estimate diff and the tooltip words before P1.2 is merged.
@@ -123,7 +123,7 @@ gate: Fable reads the estimate diff and the tooltip words before P1.2 is merged.
 - `docs/export-improvements-plan.md` decision 19 (the rule, the fields, the words);
   `README.md` (the export page's demand sentence); a `docs/ui-decisions/` file for Q2's ruling.
 
-## M2 — "days idle" as a re-price rate (confirmed; notes.md §7–8)
+## M2 — "days idle" as a re-price rate (estimate done 2026-12-11: 3adbb61; backtest comparison and docs in progress; notes.md §7, §10–11)
 
 Size sm–md. Agent: opus (the noise of a one-shot rate estimate needs judgment). Review gate: Fable
 reads the worked examples before any page words change. The new rule runs beside today's until M3's

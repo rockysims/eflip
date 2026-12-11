@@ -206,3 +206,25 @@ Rocky: "Actually lets stick with the assumption I update once a day" (`OUR_REPRI
 share = 1 ÷ (1 + R), rivals = R, as today's form); the backtest waits for the 16th; the live machine
 is on master; "Go ahead with implementation when ready." Branch claude/purchase-spikes-idle-days-9ae2c5,
 from master 2a777d4; goes to master by its own PR.
+
+## 11. Implementation notes (2026-12-11)
+
+- Wave 1 (2cee2ac): the spec's cap had a hole the fills agent found: with every other pair (or day)
+  at zero, a lone fill was cut to 3 × 0 = 0. Fixed in both caps: the runner-up reads as at least one
+  unit, so the cap is never below K units. A lone 3 stands, a lone 300 counts 3.
+- Wave 2 (3adbb61): P1.2 and M2. Smoke test on the export page (scratchpad data copy, port 5003,
+  region book off): the run finished (7,671 reports, 639 rows); 20 of the 160 rendered rows named a
+  capped day in the quantity tooltip, e.g. "biggest day 2026-11-20: 99,032 units in 6 trades, counted
+  as 77,427 (3× the next-biggest day)". fillSpike words are unit-tested only (no coverage locally).
+- Beyond the brief, kept: `observedFractionVolume` is now saved on prediction entries (the backtest's
+  uncapped blend needs fV; raw-first).
+- Known edge: a prediction entry grew from ~575 to ~710 bytes, so a maximal 6,000-prediction run
+  measures 4.3 MB against `RUNS_MAX_BYTES` 5 MiB. Real tables are hundreds to low thousands of rows.
+  If a 413 ever shows, lower `MAX_PREDICTIONS` or raise the limit; not changed today.
+- M2's agent on the one-shot rate reading (now a comment above `rivalWeight`): a true once-a-day
+  seller reads ≈ 2.1 a day on average under cap 12 / floor 1 h (a 2 h floor or a cap near 6 halves
+  that); an irregular seller reads low (median ≈ 0.72 × its rate); 'rate' and 'decay' cross at ≈ 14 h
+  and ≈ 9.6 days, so for sellers idle 1–9 days 'rate' reads LOWER (2 days: 0.25 vs 0.56) and raises
+  quantities, against Rocky's slower-turnover report; beyond 9.6 days the 1/idle tail never reaches
+  the noise cutoff, hence `RIVAL_MAX_IDLE_DAYS = 30`. On the base fixture (two sellers idle 2 days)
+  'rate' gives 0.51 rivals / 33 units where 'decay' gives 1.13 / 23. M3 decides.
