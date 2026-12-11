@@ -673,6 +673,63 @@ Fixtures are small hand-written order/history arrays.
     optional `spikeCapMultiple` (a finite number, 0 turns the cap off; anything
     else is a 400).
 
+20. **Rivals as a re-price rate (behind `RIVAL_MODEL`)** (2026-12-10/11;
+    planning/2026-12-10-demand-spikes-and-idle-days, M2). Rocky's rule, in his
+    words: "time on top is what matters so an opposing seller willing to update
+    4 times as often is 4 times the competition". **Why the observed term already
+    is that model and the per-order one is not**: the book log's undercuts a day
+    are a count of how often the book was re-priced under us, a rate, and the
+    share 1 ÷ (1 + rivals) with rivals in units of us is the time we spend on top.
+    The per-order model gives each seller a chance that decays per idle day
+    (`RIVAL_RECENCY_DECAY` 0.75), so a seller who re-prices four times a day
+    counts about the same as one who re-prices once; it counts sellers, not
+    re-prices. **The `'rate'` rule**: each destination sell order's rate a day is
+    `min(RIVAL_RATE_CAP, 1 ÷ (2 × max(idle days, RIVAL_MIN_IDLE_HOURS ÷ 24)))`
+    (a regular re-pricer is caught halfway between moves), 0 beyond
+    `RIVAL_MAX_IDLE_DAYS`, times the same proximity weight as before; R is their
+    sum, blended with the observed `undercutsPerDay` by the events coverage as
+    before; `rivals = R ÷ OUR_REPRICES_PER_DAY` and `share = 1 ÷ (1 + rivals) =
+    ours ÷ (ours + theirs)`. The four constants: `OUR_REPRICES_PER_DAY = 1` (the
+    owner checks once a day), `RIVAL_RATE_CAP = 12` a day, `RIVAL_MIN_IDLE_HOURS =
+    1` (an idle time under it reads as it), `RIVAL_MAX_IDLE_DAYS = 30` (the
+    1 ÷ idle tail is harmonic: 60 days idle would still read 0.008 a day). **The
+    relists** under `'rate'`: `expectedRelists = DAYS_TO_COMPLETE × OUR × (1 −
+    e^(−R ÷ OUR))`: we answer an undercut at our next check, so about R × H while
+    R is small and never more than our own checks (OUR × H); `'decay'` keeps
+    rivals × 1 a day × H. **The noise of one idle-time reading** (the comment above
+    `rivalWeight` in `estimate.js`): for a regular re-pricer the idle time is
+    uniform over the gap between moves, so the reading is right at the median but
+    high on average (a true once-a-day seller reads about 2.1 a day under the cap
+    of 12 and the 1-hour floor; a 2-hour floor or a cap near 6 roughly halves
+    that); an irregular (Poisson) re-pricer reads low (median about 0.72 × its
+    rate). Against `'decay'` the rate reads higher for sellers idle under about
+    14 h and lower between about 14 h and 9.6 days (2 days: 0.25 against 0.56),
+    so for books whose sellers move every day or few `'rate'` lowers the rivals
+    and raises the quantity. **Which rule is live**: `RIVAL_MODEL: 'decay'` stays
+    the default (saved runs and the page keep today's figures, byte-identical,
+    and no page words change) until the backtest's comparison says otherwise
+    (M3's second read, after 2026-12-16); then a small follow-up flips the
+    default and lands the rivals and share words and the saved runs' meaning
+    changes with it. Any other value reads as `'decay'`. **The report** carries
+    `rivalModel` (`'decay'` or `'rate'`), the rule the rivals were read by.
+    **The backtest** (`scripts/backtest.js`, `public/backtest-calc.js`
+    `reEstimate`): each scored copied row is estimated again under `'rate'` from
+    its saved market context (the books at the copy and the destination history)
+    at the run's `reportGeneratedAt`, with the run's saved fees, floor and horizon
+    and the observed figures the row kept (coverage fractions, observed fill
+    rate, observed undercuts), so the demand is the saved one and only the rivals
+    rule differs; a run without context (older, or trimmed by the storage budget)
+    is left out of those lines. Three lines follow the quantity metrics:
+    "sold ÷ recommended, rivals as decay (re-estimated)" (the same re-estimate
+    under `'decay'`, so the two rules are read from the same rebuilt inputs),
+    "sold ÷ recommended, rivals as a rate" (units sold ÷ the `'rate'`
+    recommendation) and "predicted share, rivals as a rate", their n counting only
+    the rows re-estimated. Two header lines report how many rows were re-estimated
+    and how many of them reproduce their saved recommendation under `'decay'`
+    (exactly, and within one unit), naming up to three that do not: the context
+    saves no clock, `COST_LIMIT` or `isAlwaysShow`, so a mismatch there is read
+    before the comparison is.
+
 ## Gates
 
 - `node --test test/estimate.test.js` passes (Node 22+ treats the argument as a glob, so a bare directory does not work).

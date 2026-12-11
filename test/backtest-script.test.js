@@ -206,6 +206,7 @@ test('a usage error exits 2 with the usage line; --help exits 0', async (t) => {
 	assert.match(ctx.errors.join('\n'), /--horizon needs whole days[\s\S]*usage: node scripts\/backtest\.js/);
 	assert.equal(await ctx.run(['--help']), 0);
 	assert.match(ctx.text(), /^usage: node scripts\/backtest\.js/);
+	assert.match(ctx.text(), /^\s+The quantity table also scores the rivals as a re-price rate \(RIVAL_MODEL 'rate'\)/m, 'the help names the comparison');
 });
 
 test('no runs since the date: one line, exit 2, and the data directory is not created', async (t) => {
@@ -268,6 +269,17 @@ test('a run scores the price rules, the quantity, the filters and the relists, f
 	// a day (0.41 × 8 ÷ 16 = 0.21), 50's is its model's 0.6 (0.40, as capped)
 	assert.match(text, /^market volume ÷ predicted demand, uncapped\s+2\s+0\.3\d\s+/m);
 	assert.match(text, /^sold out in the window: 1 of 2 \(0\.50\)$/m);
+	// the same rows with the rivals as a re-price rate (RIVAL_MODEL 'rate'), from the context run A saved: type 34's only
+	// destination order was issued 2026-11-13T08:00Z, 25.5 h before the report (reportGeneratedAt 2026-11-14T09:30Z), so
+	// 1 / (2 x 1.0625 days) = 0.47 rivals and a share of 0.68 (the decay lines above keep their figures); run B's context
+	// was trimmed, so only 34 counts: n 1; the thin history recommends 1 unit, 15 sold ÷ 1
+	// the self-check: the same inputs under 'decay' against the saved recommendation. The fixture's saved 20 units are
+	// hand-made, not what the estimate gives on its one-row history (1 unit), so 34 does NOT reproduce: the check names it
+	assert.match(text, /^re-estimate check: 0 of 1 rows reproduce the saved recommendation under 'decay' \(0 within 1 unit\); not exact: 34 saved 20 vs 1$/m);
+	assert.match(text, /^sold ÷ recommended, rivals as decay \(re-estimated\)\s+1\s+15\.00\s+15\.00\s+15\.00\s+15\.00$/m);
+	assert.match(text, /^rivals as a rate: 1 of the 2 scored copied rows estimated again/m);
+	assert.match(text, /^sold ÷ recommended, rivals as a rate\s+1\s+15\.00\s+15\.00\s+15\.00\s+15\.00$/m);
+	assert.match(text, /^predicted share, rivals as a rate\s+1\s+0\.68\s+0\.68\s+0\.68\s+0\.68$/m);
 
 	// filters over run A's predictions with history: 34 accepted, cleared; 50 rejected, cleared; 51 accepted, not;
 	// 52 accepted (old: rejected, active days 0.15), cleared; 54 rejected, no trades
@@ -314,4 +326,10 @@ test('--horizon replaces each run\'s horizon and --rules narrows the price table
 	assert.match(text, /^capList\s+all\s+2\s+1\s+0\.50\s+\S+\s+\S+\s+\S+\s+2$/m);
 	assert.ok(!/^capMean/m.test(text) && !/^capMax/m.test(text), 'only the rule asked for');
 	assert.match(text, /^sold ÷ bought\s+0\s+-/m);
+	// no realized sales, so no re-estimate either: both rate lines print with n 0
+	assert.match(text, /^rivals as a rate: 0 of the 0 scored copied rows/m);
+	assert.match(text, /^sold ÷ recommended, rivals as a rate\s+0\s+-\s+-\s+-\s+-$/m);
+	assert.match(text, /^predicted share, rivals as a rate\s+0\s+-\s+-\s+-\s+-$/m);
+	assert.match(text, /^re-estimate check: 0 of 0 rows reproduce the saved recommendation under 'decay' \(0 within 1 unit\)$/m);
+	assert.match(text, /^sold ÷ recommended, rivals as decay \(re-estimated\)\s+0\s+-/m);
 });

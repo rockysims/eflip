@@ -19,6 +19,8 @@
 // answer is recent enough to cover every window that needs it, else from one public ESI request through lib/esi.js,
 // which stores the answer raw before it is used and honours Expires and the rate limits (the request count is in
 // the header). A run whose window has not ended is listed and not scored.
+// The quantity block also scores each copied row's recommendation and share estimated again with the rivals read as
+// a re-price rate (RIVAL_MODEL 'rate', from the market context the run saved), under the saved 'decay' figures.
 // What it writes: the raw history it fetches and the ESI client's own bookkeeping (data/esi-cache), both inside the
 // data directory, and the `--out` file. Nothing else; with --no-fetch, nothing at all but `--out`.
 // Exit code: 0 the report was printed; 1 something failed while reading; 2 a usage error, or no runs since the date.
@@ -31,6 +33,7 @@ const { createTokenStore, DEFAULT_DATA_DIR } = require('../lib/tokenStore');
 const soldBefore = require('../lib/sold-before');
 const resultsCalc = require('../public/results-calc.js');
 const backtest = require('../public/backtest-calc.js');
+const estimate = require('../public/estimate.js');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_SINCE_DAYS = 60;
@@ -44,7 +47,8 @@ const FETCH_CONCURRENCY = 4;
 const MAX_FAILURES = 5;
 const PROGRESS_EVERY = 250;
 
-const USAGE = `usage: node scripts/backtest.js [--data <dir>] [--since <YYYY-MM-DD>] [--horizon <days>] [--rules ${backtest.RULES.join(',')}] [--no-fetch] [--out <file>]`;
+const USAGE = `usage: node scripts/backtest.js [--data <dir>] [--since <YYYY-MM-DD>] [--horizon <days>] [--rules ${backtest.RULES.join(',')}] [--no-fetch] [--out <file>]
+  The quantity table also scores the rivals as a re-price rate (RIVAL_MODEL 'rate') beside the saved 'decay' figures.`;
 
 class UsageError extends Error {}
 
@@ -379,7 +383,7 @@ const main = async (argv, deps = {}) => {
 
 	// ---- score
 	const points = [];
-	const counts = { predictions: 0, shown: 0, copied: 0, noContext: 0, noHistory: 0, noM4: 0, realizedRows: 0, byRun: 0, byType: 0, computeFailures: 0 };
+	const counts = { predictions: 0, shown: 0, copied: 0, noContext: 0, noHistory: 0, noM4: 0, realizedRows: 0, byRun: 0, byType: 0, computeFailures: 0, rateRows: 0, checked: 0, exact: 0, within1: 0, mismatches: [] };
 	for (const run of runs) {
 		const trimmed = run.contextTrimmedAt !== undefined || !run.context || typeof run.context !== 'object';
 		for (const row of run.rows) if (trimmed || !run.context[row.typeId]) counts.noContext++;
@@ -435,10 +439,24 @@ const main = async (argv, deps = {}) => {
 			const rows = historyFor(regionId, row.typeId, window);
 			const quantity = backtest.quantityScore(row, { ...sale, marketVolume: rows === null ? null : backtest.windowVolume(rows, window).volume });
 			if (quantity) {
+				// the rivals as a re-price rate, from the context the run saved, at the clock of the report
+				const trimmed = run.contextTrimmedAt !== undefined || !run.context || typeof run.context !== 'object';
+				const args = [row, trimmed ? null : run.context[row.typeId], backtest.estimateConfigOf(run.config, run.horizonDays), estimate, run.reportGeneratedAt];
+				const rate = backtest.reEstimate(...args);
+				if (rate) counts.rateRows++;
+				// self-check: the same inputs under 'decay' should give the recommendation the run saved
+				const decay = rate ? backtest.reEstimate(...args, 'decay') : null;
+				const check = backtest.checkScore(row, decay);
+				if (check) {
+					counts.checked++;
+					if (check.exact) counts.exact++;
+					if (check.within1) counts.within1++;
+					if (!check.exact) counts.mismatches.push(`${row.typeId} saved ${check.saved} vs ${check.estimated}`);
+				}
 				counts.realizedRows++;
 				if (sale.basis === 'run') counts.byRun++;
 				else counts.byType++;
-				points.push({ block: 'quantity', ...quantity });
+				points.push({ block: 'quantity', ...quantity, ...backtest.rateScore(quantity, rate), ...backtest.decayScore(quantity, decay) });
 			}
 			const relist = backtest.relistScore(row, sale);
 			if (relist) points.push({ block: 'relist', ...relist });
@@ -457,6 +475,8 @@ const main = async (argv, deps = {}) => {
 	if (tally.stop) lines.push(`  fetching stopped: ${tally.stop.reason}${tally.stop.until ? ` until ${new Date(tally.stop.until).toISOString()}` : ''}; ${toFetch.length - (tally.done || 0)} pairs not asked`);
 	const ledgerText = ledgerNote || (pool.ids.length === 0 ? 'none found, so no realized sales' : `${plural(pool.ids.length, 'character')} pooled (${pool.source})`);
 	lines.push(`ledgers: ${ledgerText}; copied rows with realized sales scored: ${counts.realizedRows} (${counts.byRun} by the run's own lots, ${counts.byType} by type only)${counts.computeFailures > 0 ? `; ${counts.computeFailures} runs failed` : ''}`);
+	lines.push(`rivals as a rate: ${counts.rateRows} of the ${counts.realizedRows} scored copied rows estimated again from the run's saved context (RIVAL_MODEL 'rate', at the report's clock; the demand as saved)`);
+	lines.push(`re-estimate check: ${counts.exact} of ${counts.checked} rows reproduce the saved recommendation under 'decay' (${counts.within1} within 1 unit)${counts.mismatches.length > 0 ? `; not exact: ${counts.mismatches.slice(0, 3).join(', ')}` : ''}`);
 	lines.push(...TERMS);
 	lines.push('');
 	lines.push(...backtest.renderTable(backtest.summarize(points, { rules: options.rules })));

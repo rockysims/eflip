@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const bt = require('../public/backtest-calc.js');
+const estimate = require('../public/estimate.js');
 
 // public/backtest-calc.js: the pure scoring behind scripts/backtest.js (planning/2026-11-29-export-filtering-strategy,
 // M5 P5.2). Every expected figure is worked out by hand in the comments.
@@ -247,4 +248,107 @@ test('renderTable: one fixed-width table per block, figures right-aligned, no tr
 	const head = lines.findIndex(line => line.startsWith('rule'));
 	for (let i = head; i < head + 4; i++) assert.equal(lines[i].length, lines[head].length, lines[i]);
 	assert.ok(!/\x1b\[/.test(text), 'no colour codes');
+});
+
+//--- the rivals rule compared: a copied row estimated again with RIVAL_MODEL 'rate'
+
+// A copy at 2026-11-14T09:30Z of a type with one source order (200 units at 1M) and one destination sell order at 2.3M
+// (40 units) last touched two days before, over 30 days of history trading 20 units a day between 2.0M and 2.2M.
+const REPORT_AT = new Date('2026-11-14T09:30:00Z');
+const bookOrder = (id, price, issued, volume) => ({ order_id: id, price, volume_remain: volume, volume_total: volume, issued, duration: 90, range: 'region', min_volume: 1 });
+const savedContext = () => ({
+	src: { sell: [bookOrder(1, 1 * MIL, '2026-11-13T00:00:00Z', 200)], buy: [] },
+	dest: { sell: [bookOrder(2, 2.3 * MIL, '2026-11-12T09:30:00Z', 40)], buy: [] },
+	history: Array.from({ length: 30 }, (_, i) => day(new Date(REPORT_AT.getTime() - (30 - i) * 24 * 60 * 60 * 1000).toISOString().slice(0, 10), 2.2 * MIL, 2.0 * MIL, 2.1 * MIL, 20))
+});
+const RUN_CONFIG = bt.estimateConfigOf({ SELL_TAX: 0.104, SALES_TAX: 0.08, BROKER_FEE: 0.024, HAULING_REWARD_FRACTION: 0.1, MIN_ROI: 1.5 }, 5);
+
+test('estimateConfigOf: the saved fees, floor and horizon as estimate config; null without them', () => {
+	assert.deepEqual(RUN_CONFIG, { DAYS_TO_COMPLETE: 5, HAULING_REWARD_FRACTION: 0.1, MIN_ROI: 1.5, SELL_TAX: 0.104, RELIST_FEE_RATE: 0.024 });
+	assert.equal(bt.estimateConfigOf(null, 5), null);
+	assert.equal(bt.estimateConfigOf({ SELL_TAX: 0.1 }, 5), null);
+	assert.equal(bt.estimateConfigOf(CONFIG, 0), null);
+});
+
+test('reEstimate: a seller idle 2 days is 0.25 rivals as a rate against 0.5625 as a decay, so the share and the quantity rise', () => {
+	const row = { typeId: 34 };
+	const base = { srcOrders: savedContext().src.sell, destOrders: savedContext().dest.sell, destDays: savedContext().history, typeId: 34, now: REPORT_AT, config: RUN_CONFIG };
+	const decay = estimate.computeItemReport(base);
+	assert.equal(decay.rivalModel, 'decay');
+	close(decay.rivals, 0.56, 'decay: 0.75 ^ 2 = 0.5625'); // rounded to two decimals in the report
+	assert.equal(decay.share, 0.64); // 1 / 1.5625
+	const rate = bt.reEstimate(row, savedContext(), RUN_CONFIG, estimate, REPORT_AT);
+	// 1 / (2 x 2 days) = 0.25 a day over our 1 a day: share 1 / 1.25 = 0.8; relists 5 x (1 - e^-0.25) = 1.11
+	assert.deepEqual(rate, { recommended: 40, share: 0.8, rivals: 0.25, expectedRelists: 1.11 });
+	assert.ok(rate.share > decay.share && rate.rivals < decay.rivals && rate.recommended > decay.volume && rate.expectedRelists < decay.expectedRelists);
+	// the clock is the report's: a day later the same order is 3 days idle, 1 / 6 = 0.17 rivals
+	assert.equal(bt.reEstimate(row, savedContext(), RUN_CONFIG, estimate, new Date(REPORT_AT.getTime() + 24 * 60 * 60 * 1000)).rivals, 0.17);
+	assert.deepEqual(bt.reEstimate(row, savedContext(), RUN_CONFIG, estimate, REPORT_AT.toISOString()), rate, 'a stamp works as a Date');
+	// the input is not changed
+	assert.equal(savedContext().dest.sell[0].is_buy_order, undefined);
+});
+
+test('reEstimate under decay on the same fixture gives the decay figures, and checkScore compares them with the saved recommendation', () => {
+	const decay = bt.reEstimate({ typeId: 34 }, savedContext(), RUN_CONFIG, estimate, REPORT_AT, 'decay');
+	// 0.75 ^ 2 = 0.5625 rivals (0.56 reported), share 1 / 1.5625 = 0.64, 32 units against the rate rule's 40
+	assert.deepEqual([decay.recommended, decay.share, decay.rivals], [32, 0.64, 0.56]);
+	assert.deepEqual(bt.checkScore({ recommended: 32 }, decay), { saved: 32, estimated: 32, exact: true, within1: true });
+	assert.deepEqual(bt.checkScore({ recommended: 33 }, decay), { saved: 33, estimated: 32, exact: false, within1: true });
+	assert.deepEqual(bt.checkScore({ recommended: 20 }, decay), { saved: 20, estimated: 32, exact: false, within1: false });
+	assert.equal(bt.checkScore({ recommended: null }, decay), null);
+	assert.equal(bt.checkScore({ recommended: 32 }, null), null);
+	assert.deepEqual(bt.decayScore({ soldInWindow: 16 }, decay), { decayRecommended: 32, decayRatioRecommended: 0.5 });
+	assert.deepEqual(bt.decayScore({ soldInWindow: 16 }, null), { decayRecommended: null, decayRatioRecommended: null });
+});
+
+test('reEstimate: the observed figures the row kept are rebuilt, so the demand stays the saved one', () => {
+	const observed = { typeId: 34, observedFractionEvents: 0.5, observedFractionVolume: 0.5, dailyDemandObserved: 15, rivalsObserved: 1 };
+	// rivalsObserved 1 in decay units = REPRICES_PER_RIVAL_PER_DAY undercuts a day, read as a rate over our 1 a day: rivals = 0.5 x that + 0.5 x 0.25
+	const withObserved = bt.reEstimate(observed, savedContext(), RUN_CONFIG, estimate, REPORT_AT);
+	const expectedRivals = 0.5 * estimate.defaultConfig.REPRICES_PER_RIVAL_PER_DAY + 0.5 * 0.25;
+	assert.ok(Math.abs(withObserved.rivals - expectedRivals) <= 0.0051, `blended rate (report rounds to two decimals): ${withObserved.rivals} vs ${expectedRivals}`);
+	assert.ok(withObserved.recommended < 40, 'a blended demand of 17.5 a day cuts the recommendation');
+	assert.notDeepEqual(withObserved, bt.reEstimate({ typeId: 34 }, savedContext(), RUN_CONFIG, estimate, REPORT_AT));
+});
+
+test('reEstimate: null when the context or the clock lacks what the estimate needs', () => {
+	const row = { typeId: 34 };
+	const go = (context, config = RUN_CONFIG, now = REPORT_AT) => bt.reEstimate(row, context, config, estimate, now);
+	assert.equal(go(null), null, 'no context');
+	assert.equal(go({}), null, 'a trimmed run\'s empty context');
+	assert.equal(go({ ...savedContext(), src: { sell: [], buy: [] } }), null, 'nothing to buy: no report');
+	assert.equal(go({ ...savedContext(), history: undefined }), null, 'no history');
+	assert.equal(go({ ...savedContext(), dest: undefined }), null, 'no destination book');
+	assert.equal(go(savedContext(), null), null, 'no config');
+	assert.equal(go(savedContext(), RUN_CONFIG, 'not a date'), null, 'no clock');
+	assert.equal(bt.reEstimate(row, savedContext(), RUN_CONFIG, null, REPORT_AT), null, 'no estimate module');
+	assert.equal(bt.reEstimate(null, savedContext(), RUN_CONFIG, estimate, REPORT_AT), null);
+});
+
+test('rateScore: sold ÷ the rate recommendation and the rate share; nulls without a re-estimate', () => {
+	const quantity = { soldInWindow: 30, recommended: 20 };
+	assert.deepEqual(bt.rateScore(quantity, { recommended: 40, share: 0.8 }), { rateRecommended: 40, rateShare: 0.8, rateRatioRecommended: 0.75 });
+	assert.deepEqual(bt.rateScore(quantity, { recommended: 0, share: 0.8 }), { rateRecommended: 0, rateShare: 0.8, rateRatioRecommended: null }, 'a zero recommendation is no ratio');
+	assert.deepEqual(bt.rateScore(quantity, null), { rateRecommended: null, rateShare: null, rateRatioRecommended: null });
+});
+
+test('summarize and renderTable: the rate lines sit under the quantity metrics, n counting only the rows re-estimated', () => {
+	const points = [
+		{ block: 'quantity', ratio: 0.5, ratioRecommended: 1, realizedShare: 0.2, predictedShare: 0.5, profitRatio: 1.1, soldOut: false, rateRatioRecommended: 0.5, rateShare: 0.8 },
+		{ block: 'quantity', ratio: 1, ratioRecommended: 2, realizedShare: null, predictedShare: 0.4, profitRatio: null, soldOut: true, rateRatioRecommended: null, rateShare: null },
+		{ block: 'quantity', ratio: 1, ratioRecommended: 2, realizedShare: null, predictedShare: 0.4, profitRatio: null, soldOut: true }
+	];
+	const s = bt.summarize(points);
+	const names = s.quantity.rows.map(m => m.metric);
+	assert.deepEqual(names.slice(0, 7), ['sold ÷ bought', 'sold ÷ recommended', 'realized share', 'predicted share', 'realized ÷ predicted profit/unit', 'market volume ÷ predicted demand', 'market volume ÷ predicted demand, uncapped'], 'the existing lines stay as they were');
+	assert.deepEqual(names.slice(7), ['sold ÷ recommended, rivals as decay (re-estimated)', 'sold ÷ recommended, rivals as a rate', 'predicted share, rivals as a rate']);
+	assert.equal(s.quantity.rows[7].n, 0, 'no decay re-estimates in these points');
+	assert.deepEqual(s.quantity.rows[8], { metric: 'sold ÷ recommended, rivals as a rate', n: 1, median: 0.5, p25: 0.5, p75: 0.5, mean: 0.5 });
+	assert.deepEqual(s.quantity.rows[9], { metric: 'predicted share, rivals as a rate', n: 1, median: 0.8, p25: 0.8, p75: 0.8, mean: 0.8 });
+	assert.equal(s.quantity.rows[3].n, 3, 'the decay share counts every row');
+	const text = bt.renderTable(s).join('\n');
+	assert.match(text, /^sold ÷ recommended, rivals as a rate\s+1\s+0\.50\s+0\.50\s+0\.50\s+0\.50$/m);
+	assert.match(text, /^predicted share, rivals as a rate\s+1\s+0\.80\s+0\.80\s+0\.80\s+0\.80$/m);
+	// no points: both lines print with n 0
+	assert.match(bt.renderTable(bt.summarize([])).join('\n'), /^predicted share, rivals as a rate\s+0\s+-\s+-\s+-\s+-$/m);
 });
