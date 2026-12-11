@@ -199,3 +199,10 @@ form) when R is small and never above 2 × H.
 open (a run scores from noon UTC the day after its window's last day; the earliest windows end
 2026-12-10). Scorable: 3 runs after 2026-12-11 12:00 UTC, 17 after 2026-12-13 12:00, all 36 after
 2026-12-16 12:00. Rerun then; M3's first read waits for it.
+
+## 10. Start (2026-12-11)
+
+Rocky: "Actually lets stick with the assumption I update once a day" (`OUR_REPRICES_PER_DAY = 1`:
+share = 1 ÷ (1 + R), rivals = R, as today's form); the backtest waits for the 16th; the live machine
+is on master; "Go ahead with implementation when ready." Branch claude/purchase-spikes-idle-days-9ae2c5,
+from master 2a777d4; goes to master by its own PR.

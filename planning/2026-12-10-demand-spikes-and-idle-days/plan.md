@@ -2,7 +2,8 @@
 kind: plan
 size: md
 depth: roadmap
-status: proposed
+status: in-progress
+started: 2026-12-11
 repo: eflip
 created: 2026-12-10
 adr: none
@@ -59,7 +60,7 @@ matters and a seller who re-prices four times as often is four times the competi
 
 Settled 2026-12-10, third round (notes.md §8): M2 is confirmed, the per-order rivals weight becomes a
 re-price rate read off each order's idle time, scored against today's decay rule by the backtest
-before it replaces it; Rocky re-prices about twice a day (`OUR_REPRICES_PER_DAY = 2`); M0's merge is
+before it replaces it; Rocky's cadence: on 2026-12-11 he chose to keep the assumption of once a day (`OUR_REPRICES_PER_DAY = 1`; the twice-a-day figures in notes.md §8 are superseded); M0's merge is
 done (origin/master = 2a777d4, a fast-forward). Still open: the first backtest read (M3), and the
 start, which Rocky has not yet given.
 
@@ -130,7 +131,7 @@ second read says it is better: `RIVAL_MODEL: 'rate' | 'decay'` in `defaultConfig
 default until then, so the saved runs carry today's figures and the backtest re-estimates under
 `'rate'`.
 
-- `defaultConfig`: `OUR_REPRICES_PER_DAY = 2` (Rocky's cadence; takes over the "our rate" role of
+- `defaultConfig`: `OUR_REPRICES_PER_DAY = 1` (Rocky's cadence, once a day; takes over the "our rate" role of
   `REPRICES_PER_RIVAL_PER_DAY`, which goes), `RIVAL_RATE_CAP = 12` (a day), `RIVAL_MIN_IDLE_HOURS = 1`,
   `RIVAL_MODEL`.
 - Under `'rate'`: each destination sell order's rate = `min(RIVAL_RATE_CAP, 1 ÷ (2 × max(idleDays,
@@ -142,17 +143,17 @@ default until then, so the saved runs carry today's figures and the backtest re-
   1 read from `OUR_REPRICES_PER_DAY`'s place only where it must to stay identical (the test pins it).
 - Report: `rivalsModel`, `rivalsObserved`, `rivals`, `share`, `expectedRelists` as today, plus
   `rivalModel: 'rate' | 'decay'` so a saved run says which rule it used.
-- Tests: idle 12 h → rate 1, rivals 0.5, share 2/3; 3 h → rate 4, rivals 2, share 1/3; 10 days →
+- Tests: idle 12 h → rate 1, rivals 1, share 1/2; 3 h → rate 4, rivals 4, share 1/5; 10 days →
   rate 0.05; 5 min reads as 1 h → 12 (the cap); the share and quantity worked examples of
   planning/2026-11-29 re-stated under both models; `'decay'` reproduces today's fixture figures
-  exactly; relists at R = 0.2 ≈ 0.2 × H and at R = 40 ≈ 2 × H.
+  exactly; relists at R = 0.2 ≈ 0.2 × H and at R = 40 ≈ 1 × H.
 - `backtest-calc.js`: a quantity re-estimate under `'rate'` beside the saved `'decay'` (the script
   already re-estimates saved rows under rule variants), so M3's second read compares them.
 - Page (only once `'rate'` becomes the default): the rivals help says the rule ("each seller's chance
-  is their re-price rate, read off how long since they touched their order, against your twice a
+  is their re-price rate, read off how long since they touched their order, against your once a
   day"); the quantity help's share sentence; docs decision 20. Until then no page words change.
-- Watch (notes.md §8): our rate 1 → 2 raises every share; the rate reading pulls active sellers the
-  other way. M3 decides; do not switch the default on judgment.
+- Watch: the rate reading raises active sellers' weight (3 h idle reads 4 where today reads 0.97) and
+  lowers idle ones' faster. M3 decides; do not switch the default on judgment.
 
 ## M3 — the live check (Rocky, with Fable)
 
