@@ -57,16 +57,18 @@ fills are capped too (Q3); the observed rivals keep counting re-prices, because 
 matters and a seller who re-prices four times as often is four times the competition (Q4; the
 "sellers" proposal is withdrawn); the work moves to master (Q6, M0).
 
-Open (notes.md §7): whether "days idle in the formulas" means the per-order rivals weight becoming a
-re-price rate read off each order's idle time (M2 below is a sketch until Rocky confirms), and Rocky's
-own re-price cadence, which that model needs as a constant.
+Settled 2026-12-10, third round (notes.md §8): M2 is confirmed, the per-order rivals weight becomes a
+re-price rate read off each order's idle time, scored against today's decay rule by the backtest
+before it replaces it; Rocky re-prices about twice a day (`OUR_REPRICES_PER_DAY = 2`); M0's merge is
+done (origin/master = 2a777d4, a fast-forward). Still open: the first backtest read (M3), and the
+start, which Rocky has not yet given.
 
-## M0 — retire `feature/export-rework`
+## M0 — retire `feature/export-rework` (merged 2026-12-10)
 
-One PR on GitHub, feature/export-rework → master, merged by Rocky (master only ever receives PR
-merges). Then: new worktrees come from master; the live machine's checkout switches to master; this
-branch rebases or merges onto master and goes to master by its own PR when green. Memory and
-CLAUDE.md's "claude/* merges into feature/*" line are updated to match. Nothing in the code.
+Rocky merged feature/export-rework into master (origin/master 2a777d4, the same tip). Left: the live
+machine's checkout switches to master (its shell still showed feature/export-rework); CLAUDE.md's
+"claude/* merges into feature/*" line is Rocky's to reword. This branch descends from 2a777d4 and
+goes to master by its own PR when green. Memory updated.
 
 ## M1 — the spike cap
 
@@ -120,32 +122,48 @@ gate: Fable reads the estimate diff and the tooltip words before P1.2 is merged.
 - `docs/export-improvements-plan.md` decision 19 (the rule, the fields, the words);
   `README.md` (the export page's demand sentence); a `docs/ui-decisions/` file for Q2's ruling.
 
-## M2 — "days idle" as a re-price rate (sketch; confirm notes.md §7 first)
+## M2 — "days idle" as a re-price rate (confirmed; notes.md §7–8)
 
-Size sm. Agent: opus (the noise of a one-shot rate estimate needs judgment). Review gate: Fable
-reads the worked examples before any page words change.
+Size sm–md. Agent: opus (the noise of a one-shot rate estimate needs judgment). Review gate: Fable
+reads the worked examples before any page words change. The new rule runs beside today's until M3's
+second read says it is better: `RIVAL_MODEL: 'rate' | 'decay'` in `defaultConfig`, `'decay'` the
+default until then, so the saved runs carry today's figures and the backtest re-estimates under
+`'rate'`.
 
-- `defaultConfig`: `OUR_REPRICES_PER_DAY` (Rocky's cadence; replaces the implicit 1 in
-  `REPRICES_PER_RIVAL_PER_DAY`'s role as "our rate"), `RIVAL_RATE_CAP` (12 a day), `RIVAL_MIN_IDLE_HOURS`
-  (1). `rivalWeight = proximity × min(RIVAL_RATE_CAP, 1 ÷ (2 × max(idleDays, minIdle))) ÷ OUR_REPRICES_PER_DAY`.
-  `RIVAL_RECENCY_DECAY` goes (or stays as a `'decay'` mode behind a `RIVAL_MODEL` config so the backtest
-  can score both: decide at planning).
-- `rivalsObserved = undercutsPerDay ÷ OUR_REPRICES_PER_DAY` (unchanged in form); `expectedRelists`
-  uses the same constant. The blend is unchanged.
-- Tests: idle 12 h → 1 rival; 3 h → 4; 10 days → 0.05; 5 min reads as 1 h → 12 (the cap); the
-  share and quantity worked examples of planning/2026-11-29 re-stated; `'decay'` mode reproduces
-  today's figures exactly.
-- Page: the rivals help says the rule ("each seller's chance is their re-price rate, read off how
-  long since they touched their order, against yours"); docs decision 20.
+- `defaultConfig`: `OUR_REPRICES_PER_DAY = 2` (Rocky's cadence; takes over the "our rate" role of
+  `REPRICES_PER_RIVAL_PER_DAY`, which goes), `RIVAL_RATE_CAP = 12` (a day), `RIVAL_MIN_IDLE_HOURS = 1`,
+  `RIVAL_MODEL`.
+- Under `'rate'`: each destination sell order's rate = `min(RIVAL_RATE_CAP, 1 ÷ (2 × max(idleDays,
+  1 h)))`; `R_model = Σ proximity × rate`; `R_observed = undercutsPerDay` (unchanged in form); `R` the
+  blend by `fE` as today; `rivals = R ÷ OUR_REPRICES_PER_DAY` so the column keeps its meaning
+  ("rivals, in units of us") and `share = 1 ÷ (1 + rivals) = OUR ÷ (OUR + R)`; `expectedRelists =
+  DAYS_TO_COMPLETE × OUR × (1 − e^(−R ÷ OUR))` (we answer an undercut at our next check: ≈ R × H when
+  R is small, never above OUR × H). Under `'decay'`: today's figures exactly, with `REPRICES_PER_RIVAL_PER_DAY`'s
+  1 read from `OUR_REPRICES_PER_DAY`'s place only where it must to stay identical (the test pins it).
+- Report: `rivalsModel`, `rivalsObserved`, `rivals`, `share`, `expectedRelists` as today, plus
+  `rivalModel: 'rate' | 'decay'` so a saved run says which rule it used.
+- Tests: idle 12 h → rate 1, rivals 0.5, share 2/3; 3 h → rate 4, rivals 2, share 1/3; 10 days →
+  rate 0.05; 5 min reads as 1 h → 12 (the cap); the share and quantity worked examples of
+  planning/2026-11-29 re-stated under both models; `'decay'` reproduces today's fixture figures
+  exactly; relists at R = 0.2 ≈ 0.2 × H and at R = 40 ≈ 2 × H.
+- `backtest-calc.js`: a quantity re-estimate under `'rate'` beside the saved `'decay'` (the script
+  already re-estimates saved rows under rule variants), so M3's second read compares them.
+- Page (only once `'rate'` becomes the default): the rivals help says the rule ("each seller's chance
+  is their re-price rate, read off how long since they touched their order, against your twice a
+  day"); the quantity help's share sentence; docs decision 20. Until then no page words change.
+- Watch (notes.md §8): our rate 1 → 2 raises every share; the rate reading pulls active sellers the
+  other way. M3 decides; do not switch the default on judgment.
 
 ## M3 — the live check (Rocky, with Fable)
 
-Two reads. First, now, before M1: `node scripts/backtest.js --since 2026-11-29` on the live machine
+Two reads. First, now, before M1 (still pending on 2026-12-10: the paste was the region-book and
+storage reports, not this): `node scripts/backtest.js --since 2026-11-29` on the live machine
 (eleven days of runs) to see what slowed the turnover (notes.md §6, Q5): the demand ratio (spikes),
 the `old` vs `plan` filter verdicts (the relaxed restrictions), the relist share (competition).
 Second, after M1 and M2 are on master and the live machine has pulled them: a few more days of runs,
 the same command (the 2026-12-20 reminder). Read the demand ratio capped vs uncapped (confirm K) and
-the quantity verdicts under the new rivals rule. Amend here.
+the quantity verdicts under `'rate'` vs `'decay'`; if `'rate'` wins, a small follow-up flips the
+default and lands the page words. Amend here.
 
 ## Files
 

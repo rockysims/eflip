@@ -170,3 +170,25 @@ noisy, so the cap and the floor matter, and `OUR_REPRICES_PER_DAY` (Rocky's own 
 implicit) becomes an explicit run constant that `expectedRelists` should share. To confirm with
 Rocky before it is planned in detail: is this the "days idle in the formulas" he means, and how often
 does he actually re-price (once a day, or several times)?
+
+## 8. Rocky's answers (2026-12-10, third round)
+
+- Q1 (§7, the rate-from-idle-time weight, scored against today's decay rule first): recommended, so
+  yes.
+- Q2 his cadence: "Lets say twice a day". `OUR_REPRICES_PER_DAY = 2`.
+- Q3: the paste was `scripts/sync.js --region-book-report` and `--storage-report` from 2026-11-26
+  (region book healthy: 11 snapshots in 12 h, 4 partial; storage 7 % of 1 GB), not
+  `node scripts/backtest.js --since 2026-11-29`. The backtest read is still pending.
+- Q4: Rocky merged feature/export-rework into master himself; origin/master is 2a777d4, the same
+  tip (a fast-forward). M0's code side is done; his live checkout still showed
+  `(feature/export-rework)` in the paste, so the live machine still has to switch to master.
+- "Still not quite ready to start implementation."
+
+What twice a day does to the model (§7): share = 2 ÷ (2 + R) where R is the rivals' summed
+re-price rate a day (proximity-scaled). A rival at 1 a day gives 2/3 (today 1/2); at 4 a day 1/3
+(today 1/5). Raising our rate from the implicit 1 to 2 raises EVERY share, so quantities go up,
+which is the opposite of the slower turnover Rocky reports; the rate reading of active sellers
+(4 a day for a seller touched 3 h ago, where today reads 0.97) pulls the other way. Which wins is
+an empirical question, hence M3's "score before it replaces". Relists: we answer an undercut at our
+next check, so over H days expected relists = H × 2 × (1 − e^(−R/2)), which is ≈ R × H (today's
+form) when R is small and never above 2 × H.
