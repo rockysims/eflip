@@ -192,3 +192,10 @@ which is the opposite of the slower turnover Rocky reports; the rate reading of 
 an empirical question, hence M3's "score before it replaces". Relists: we answer an undercut at our
 next check, so over H days expected relists = H × 2 × (1 − e^(−R/2)), which is ≈ R × H (today's
 form) when R is small and never above 2 × H.
+
+## 9. First backtest run (2026-12-11 02:18 UTC, live machine)
+
+36 runs since 2026-11-29, 175 copied rows, none without context, 0 scored: every window was still
+open (a run scores from noon UTC the day after its window's last day; the earliest windows end
+2026-12-10). Scorable: 3 runs after 2026-12-11 12:00 UTC, 17 after 2026-12-13 12:00, all 36 after
+2026-12-16 12:00. Rerun then; M3's first read waits for it.
