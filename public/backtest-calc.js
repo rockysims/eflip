@@ -127,6 +127,24 @@
 		return volume.volume / (daily * days);
 	};
 
+	// The same ratio for the demand the spike cap did not cut: the market's volume against the uncapped blend of the
+	// prediction's two uncapped figures, formed the way estimate.js blends the capped ones:
+	//   fV x dailyDemandObservedUncapped + (1 - fV) x dailyDemandModelUncapped,   fV = observedFractionVolume
+	// falling back to the model figure when the observed one is null (nothing observed, fV is 0 then). The figures sit
+	// in the recommendation (the prediction fields), fV beside it on the prediction entry or the copied row. null for
+	// a run saved before the cap (no uncapped figure), and as demandScore for a missing volume or a zero demand.
+	const demandScoreUncapped = (prediction, volume, days) => {
+		const rec = prediction && prediction.recommendation && typeof prediction.recommendation === 'object' ? prediction.recommendation : {};
+		const pick = (key) => (isNum(rec[key]) ? rec[key] : numOrNull(prediction && prediction[key]));
+		const model = pick('dailyDemandModelUncapped');
+		if (model === null) return null;
+		const observed = pick('dailyDemandObservedUncapped');
+		const fV = numOrNull(prediction && prediction.observedFractionVolume);
+		const daily = observed === null || fV === null ? model : fV * observed + (1 - fV) * model;
+		if (!(daily > 0) || !volume || !isNum(volume.volume) || !(days > 0)) return null;
+		return volume.volume / (daily * days);
+	};
+
 	// A copied row against what the linked characters sold of its type at the destination over the window.
 	// realized: {units (sold in the window), soldOut (the bought quantity sold out by the window's end), and,
 	// optional, marketVolume (windowVolume's), profitPerUnit (ISK, realized over the sales FIFO matched to a lot)}.
@@ -151,6 +169,91 @@
 			profitRatio: isNum(realized.profitPerUnit) && predictedProfit !== null && predictedProfit > 0 ? realized.profitPerUnit / predictedProfit : null
 		};
 	};
+
+	//--- the rivals rule compared (planning/2026-12-10-demand-spikes-and-idle-days, M2/M3)
+
+	// The estimate config a saved run lets us rebuild: its saved fees and floor (config: SELL_TAX, BROKER_FEE,
+	// HAULING_REWARD_FRACTION, MIN_ROI) and its horizon. The listing fee a relist is charged at is BROKER_FEE. Everything
+	// else (the history windows, the cost limit, the rivals constants) is the estimate's default. null for a run
+	// without a usable config or horizon.
+	const estimateConfigOf = (config, horizonDays) => {
+		if (!config || !isNum(config.SELL_TAX) || !isNum(config.MIN_ROI) || !isNum(config.HAULING_REWARD_FRACTION) || !Number.isInteger(horizonDays) || horizonDays < 1) return null;
+		return {
+			DAYS_TO_COMPLETE: horizonDays,
+			HAULING_REWARD_FRACTION: config.HAULING_REWARD_FRACTION,
+			MIN_ROI: config.MIN_ROI,
+			SELL_TAX: config.SELL_TAX,
+			RELIST_FEE_RATE: isNum(config.BROKER_FEE) ? config.BROKER_FEE : 0
+		};
+	};
+
+	// What the book log saw of a copied row, as far as the row kept it (the run saves the blend's parts, not the log):
+	// the coverage fractions, the capped observed fill rate, and the observed undercuts a day (the row's rivalsObserved
+	// in 'decay' units times the estimate's REPRICES_PER_RIVAL_PER_DAY). null when the row was not observed at all.
+	// Rounded as the row saved them (two decimals).
+	const observedOf = (row, estimate) => {
+		const fE = numOrNull(row.observedFractionEvents);
+		const fV = numOrNull(row.observedFractionVolume);
+		if (!(fE > 0) && !(fV > 0)) return null;
+		const perRival = estimate.defaultConfig && isNum(estimate.defaultConfig.REPRICES_PER_RIVAL_PER_DAY) ? estimate.defaultConfig.REPRICES_PER_RIVAL_PER_DAY : null;
+		return {
+			coverage: { events: { fraction: fE || 0 }, volume: { fraction: fV || 0 } },
+			fillsPerDay: numOrNull(row.dailyDemandObserved),
+			undercutsPerDay: isNum(row.rivalsObserved) && perRival !== null ? row.rivalsObserved * perRival : null
+		};
+	};
+
+	// A copied row estimated again under RIVAL_MODEL 'rate' from the market context the run saved (its books at the
+	// copy and the destination history), at the factor-1 quantity: {recommended, share, rivals, expectedRelists}, or null
+	// when the context lacks what the estimate needs (a run saved before the context, a trimmed one, no source sell
+	// orders) or the estimate has no report. `config` is the estimate config (estimateConfigOf); `now` the clock of
+	// the report (the run's reportGeneratedAt: the context holds no clock of its own); `estimate` is public/estimate.js,
+	// passed in so this module stays pure. The observed figures are rebuilt from the row (observedOf), so the demand is
+	// the saved one and only the rivals rule differs from the figures the run saved.
+	const reEstimate = (row, context, config, estimate, now, model = 'rate') => {
+		const nowMs = now instanceof Date ? now.getTime() : Date.parse(now);
+		const books = (side) => (context && context[side] && Array.isArray(context[side].sell) ? context[side] : null);
+		const src = books('src');
+		const dest = books('dest');
+		if (!row || !estimate || typeof estimate.computeItemReport !== 'function' || !config || !Number.isFinite(nowMs) || !src || !dest
+			|| src.sell.length === 0 || !Array.isArray(context.history)) return null;
+		const flat = (book) => [
+			...book.sell.map(order => ({ ...order, is_buy_order: false })),
+			...(Array.isArray(book.buy) ? book.buy : []).map(order => ({ ...order, is_buy_order: true }))
+		];
+		const report = estimate.computeItemReport({
+			srcOrders: flat(src),
+			destOrders: flat(dest),
+			destDays: context.history,
+			typeId: row.typeId,
+			now: new Date(nowMs),
+			observed: observedOf(row, estimate),
+			config: { ...config, RIVAL_MODEL: model === 'decay' ? 'decay' : 'rate' }
+		});
+		if (!report || !isNum(report.volume) || !isNum(report.share)) return null;
+		return { recommended: report.volume, share: report.share, rivals: numOrNull(report.rivals), expectedRelists: numOrNull(report.expectedRelists) };
+	};
+
+	// The self-check of the re-estimate: the same rebuilt inputs under 'decay' (reEstimate's `model`) against the factor-1
+	// recommendation the row saved. {saved, estimated, exact, within1}, or null without either.
+	const checkScore = (row, decayEstimate) => {
+		if (!row || !decayEstimate || !isNum(row.recommended) || !isNum(decayEstimate.recommended)) return null;
+		return { saved: row.recommended, estimated: decayEstimate.recommended, exact: row.recommended === decayEstimate.recommended, within1: Math.abs(row.recommended - decayEstimate.recommended) <= 1 };
+	};
+
+	// The 'decay' re-estimate beside a quantity point: {decayRecommended, decayRatioRecommended: sold ÷ it}, null without one.
+	const decayScore = (quantity, decayEstimate) => ({
+		decayRecommended: decayEstimate ? decayEstimate.recommended : null,
+		decayRatioRecommended: decayEstimate && quantity && decayEstimate.recommended > 0 && isNum(quantity.soldInWindow) ? quantity.soldInWindow / decayEstimate.recommended : null
+	});
+
+	// The 'rate' re-estimate beside a quantity point: {rateRecommended, rateShare, rateRatioRecommended: sold ÷ the 'rate'
+	// recommendation}, all null without a re-estimate.
+	const rateScore = (quantity, reEstimated) => ({
+		rateRecommended: reEstimated ? reEstimated.recommended : null,
+		rateShare: reEstimated ? reEstimated.share : null,
+		rateRatioRecommended: reEstimated && quantity && reEstimated.recommended > 0 && isNum(quantity.soldInWindow) ? quantity.soldInWindow / reEstimated.recommended : null
+	});
 
 	// The relists a copied row's sales paid, as a fraction of the sell price, beside what the run charged for them:
 	// realized = realized.relistFraction (results-calc relistShare summed over the window's sales of the type ÷ their
@@ -244,7 +347,7 @@
 	// The tables' figures from the script's points, each tagged with its block:
 	//   {block: 'price', rule, shown, copied, held, ratio} (priceHeld's), or {block: 'price', rule, shown, copied,
 	//     noTrades: true} for a row whose window had no trades
-	//   {block: 'quantity', ...quantityScore}; {block: 'demand', ratio}
+	//   {block: 'quantity', ...quantityScore, ...rateScore (rateRecommended, rateShare, rateRatioRecommended)}; {block: 'demand', ratio, ratioUncapped} (ratioUncapped null for a run from before the spike cap)
 	//   {block: 'filter', variant, verdict}; {block: 'relist', realized, predicted}
 	// Every rule and variant asked for gets its rows, with n 0 when nothing scored. Plain objects, no rounding.
 	const summarize = (points, { rules = RULES, variants = FILTER_VARIANTS } = {}) => {
@@ -272,7 +375,12 @@
 				metric('realized share', q.map(point => point.realizedShare)),
 				metric('predicted share', q.map(point => point.predictedShare)),
 				metric('realized ÷ predicted profit/unit', q.map(point => point.profitRatio)),
-				metric('market volume ÷ predicted demand', of('demand').map(point => point.ratio))
+				metric('market volume ÷ predicted demand', of('demand').map(point => point.ratio)),
+				metric('market volume ÷ predicted demand, uncapped', of('demand').map(point => point.ratioUncapped).filter(isNum)),
+				metric('sold ÷ recommended, rivals as decay (re-estimated)', q.map(point => point.decayRatioRecommended)),
+				// the same rows estimated again with the rivals read as a re-price rate (RIVAL_MODEL 'rate'); n counts only the rows that could be
+				metric('sold ÷ recommended, rivals as a rate', q.map(point => point.rateRatioRecommended)),
+				metric('predicted share, rivals as a rate', q.map(point => point.rateShare))
 			],
 			soldOut: { n: q.length, count: soldOut, share: q.length > 0 ? soldOut / q.length : null }
 		};
@@ -359,7 +467,13 @@
 		priceHeld,
 		windowVolume,
 		demandScore,
+		demandScoreUncapped,
 		quantityScore,
+		estimateConfigOf,
+		reEstimate,
+		checkScore,
+		decayScore,
+		rateScore,
 		relistScore,
 		clearPrice,
 		tooMuchCompetition,

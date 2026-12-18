@@ -158,7 +158,7 @@ test('buildRun: the run as saved, rows of quantity 0 left out, totals summed fro
 	// the factor-0.7 row: its report is the re-estimate for the 40 copied units, its base the factor-1 estimate of 55
 	// the observed figures are the row's report's (the copied quantity's), not the base's: base35 carries others to show it
 	const base35 = { volume: 55, costPerItemMil: 2.5, revenuePerItemMil: 3.5, sellPriceMil: 3.9, profitPerItemMil: 1, dailyProfitMil: 9, daysToClear: 7.5, dailyDemand: 4, competingVolume: 1, floored: false, stopReason: 'roi', horizonVolume: 80, extra: 'x', observedFractionEvents: 0.1, rivalsObserved: 9, share: 0.9, rivals: 0.1, expectedRelists: 0.5, relistCostPerItemMil: 0.01, listRoi: 9, dailyProfitAtListingMil: 99, listPriceMil: 9, recentTradeCapMil: 9, recentTradeCapMaxMil: 9 };
-	const report35 = { volume: 40, costPerItemMil: 2, revenuePerItemMil: 3, sellPriceMil: null, profitPerItemMil: 1, dailyProfitMil: 8, daysToClear: null, dailyDemand: 4, competingVolume: 0, floored: false, stopReason: 'target', horizonVolume: 80, observedFractionEvents: 0.62, observedFractionVolume: 0.8, avgDaysIdle: 2.1, dailyDemandObserved: 23.5, rivalsObserved: 1.9, observedCoverage: { windowDays: 3 }, avgDaysIdleCensored: true, share: 0.4, rivals: 1.5, expectedRelists: 7.5, relistCostPerItemMil: 0.42, listRoi: 2.6, dailyProfitAtListingMil: 12.5, listPriceMil: 4.2, recentTradeCapMil: 3.8, recentTradeCapMaxMil: 4.6, capBoundSellPrice: true };
+	const report35 = { volume: 40, costPerItemMil: 2, revenuePerItemMil: 3, sellPriceMil: null, profitPerItemMil: 1, dailyProfitMil: 8, daysToClear: null, dailyDemand: 4, competingVolume: 0, dailyDemandModelUncapped: 6.5, dailyDemandObservedUncapped: 30, floored: false, stopReason: 'target', horizonVolume: 80, observedFractionEvents: 0.62, observedFractionVolume: 0.8, avgDaysIdle: 2.1, dailyDemandObserved: 23.5, rivalsObserved: 1.9, observedCoverage: { windowDays: 3 }, avgDaysIdleCensored: true, share: 0.4, rivals: 1.5, expectedRelists: 7.5, relistCostPerItemMil: 0.42, listRoi: 2.6, dailyProfitAtListingMil: 12.5, listPriceMil: 4.2, recentTradeCapMil: 3.8, recentTradeCapMaxMil: 4.6, capBoundSellPrice: true };
 	const soldBefore35 = { units: 15, sales: 2, lastSoldAt: '2026-11-19T10:00:00Z', netMarginMilPerUnit: 0.845, medianDaysOnMarket: 8.417 };
 	const rows = [copiedRow(34, 100), copiedRow(36, 0), copiedRow(35, 40, { m3: undefined, base: base35, report: report35, factor: 0.7, orderCostMil: 80, orderRevenueMil: 120, km3: 0.05, soldBefore: soldBefore35 })];
 	rows[0].orderCostMil = 110;
@@ -172,7 +172,7 @@ test('buildRun: the run as saved, rows of quantity 0 left out, totals summed fro
 	assert.deepEqual(run.route, ROUTE);
 	assert.deepEqual(run.config, CONFIG);
 	assert.deepEqual(run.rows.map(r => r.typeId), [34, 35]);
-	assert.deepEqual(Object.keys(run.rows[0]), ['typeId', 'name', 'm3', 'qty', 'factor', 'recommended', 'recommendation', 'costPerItemMil', 'revenuePerItemMil', 'sellPriceMil', 'profitPerItemMil', 'dailyProfitMil', 'daysToClear', 'dailyDemand', 'competingVolume', 'observedFractionEvents', 'observedFractionVolume', 'avgDaysIdle', 'dailyDemandObserved', 'rivalsObserved', 'soldBeforeUnits', 'share', 'rivals', 'expectedRelists', 'relistCostPerItemMil', 'listRoi', 'dailyProfitAtListingMil', 'listPriceMil', 'recentTradeCapMil', 'recentTradeCapMaxMil']);
+	assert.deepEqual(Object.keys(run.rows[0]), ['typeId', 'name', 'm3', 'qty', 'factor', 'recommended', 'recommendation', 'costPerItemMil', 'revenuePerItemMil', 'sellPriceMil', 'profitPerItemMil', 'dailyProfitMil', 'daysToClear', 'dailyDemand', 'competingVolume', 'dailyDemandModelUncapped', 'dailyDemandObservedUncapped', 'observedFractionEvents', 'observedFractionVolume', 'avgDaysIdle', 'dailyDemandObserved', 'rivalsObserved', 'soldBeforeUnits', 'share', 'rivals', 'expectedRelists', 'relistCostPerItemMil', 'listRoi', 'dailyProfitAtListingMil', 'listPriceMil', 'recentTradeCapMil', 'recentTradeCapMaxMil']);
 	assert.deepEqual(exportPersist.OBSERVED_FIELDS, ['observedFractionEvents', 'observedFractionVolume', 'avgDaysIdle', 'dailyDemandObserved', 'rivalsObserved']);
 	assert.deepEqual(exportPersist.SOLD_FIELDS, ['soldBeforeUnits'], 'after the observed fields');
 	assert.deepEqual(exportPersist.ROW_EXTRA_FIELDS, ['share', 'rivals', 'expectedRelists', 'relistCostPerItemMil', 'listRoi', 'dailyProfitAtListingMil', 'listPriceMil', 'recentTradeCapMil', 'recentTradeCapMaxMil'], 'after the sold-before field');
@@ -182,10 +182,10 @@ test('buildRun: the run as saved, rows of quantity 0 left out, totals summed fro
 		typeId: 35, name: 'Item 35', m3: null, qty: 40, factor: 0.7, recommended: 55,
 		recommendation: {
 			volume: 55, floored: false, stopReason: 'roi', horizonVolume: 80,
-			costPerItemMil: 2.5, revenuePerItemMil: 3.5, sellPriceMil: 3.9, profitPerItemMil: 1, dailyProfitMil: 9, daysToClear: 7.5, dailyDemand: 4, competingVolume: 1,
+			costPerItemMil: 2.5, revenuePerItemMil: 3.5, sellPriceMil: 3.9, profitPerItemMil: 1, dailyProfitMil: 9, daysToClear: 7.5, dailyDemand: 4, competingVolume: 1, dailyDemandModelUncapped: null, dailyDemandObservedUncapped: null,
 		},
 		costPerItemMil: 2, revenuePerItemMil: 3,
-		sellPriceMil: null, profitPerItemMil: 1, dailyProfitMil: 8, daysToClear: null, dailyDemand: 4, competingVolume: 0,
+		sellPriceMil: null, profitPerItemMil: 1, dailyProfitMil: 8, daysToClear: null, dailyDemand: 4, competingVolume: 0, dailyDemandModelUncapped: 6.5, dailyDemandObservedUncapped: 30,
 		observedFractionEvents: 0.62, observedFractionVolume: 0.8, avgDaysIdle: 2.1, dailyDemandObserved: 23.5, rivalsObserved: 1.9,
 		soldBeforeUnits: 15,
 		share: 0.4, rivals: 1.5, expectedRelists: 7.5, relistCostPerItemMil: 0.42,
@@ -218,13 +218,13 @@ test('buildRun: the run as saved, rows of quantity 0 left out, totals summed fro
 	assert.equal(run.rows[1].recommended, run.rows[1].recommendation.volume);
 	assert.equal('observedFractionEvents' in run.rows[1].recommendation, false, 'the recommendation keeps the prediction fields only');
 	assert.notEqual(run.rows[1].recommended, report35.volume, 'not the re-estimate\'s volume');
-	assert.deepEqual(run.rows[0].recommendation, { volume: 100, floored: false, stopReason: 'horizon', horizonVolume: 100, costPerItemMil: 1.1, revenuePerItemMil: 1.9, sellPriceMil: 2.1, profitPerItemMil: 0.8, dailyProfitMil: 16, daysToClear: 5, dailyDemand: 20, competingVolume: 3 });
+	assert.deepEqual(run.rows[0].recommendation, { volume: 100, floored: false, stopReason: 'horizon', horizonVolume: 100, costPerItemMil: 1.1, revenuePerItemMil: 1.9, sellPriceMil: 2.1, profitPerItemMil: 0.8, dailyProfitMil: 16, daysToClear: 5, dailyDemand: 20, competingVolume: 3, dailyDemandModelUncapped: null, dailyDemandObservedUncapped: null });
 	assert.deepEqual(run.totals, { costMil: 190, revenueMil: 310, profitMil: 120, km3: 0.3 });
 	assert.deepEqual(Object.keys(run.context), ['34', '35']);
 	assert.deepEqual(run.context[34], rows[0].context);
 
 	// a floored 1 unit is a recommendation of nothing, shown for its figures; a row passed without base falls back to its report
-	const floored = { volume: 1, floored: true, stopReason: 'roi', horizonVolume: 12, costPerItemMil: 8.8, revenuePerItemMil: 8.06, sellPriceMil: 9, profitPerItemMil: -0.74, dailyProfitMil: -0.9, daysToClear: 0.8, dailyDemand: 10, competingVolume: 7 };
+	const floored = { volume: 1, floored: true, stopReason: 'roi', horizonVolume: 12, costPerItemMil: 8.8, revenuePerItemMil: 8.06, sellPriceMil: 9, profitPerItemMil: -0.74, dailyProfitMil: -0.9, daysToClear: 0.8, dailyDemand: 10, competingVolume: 7, dailyDemandModelUncapped: null, dailyDemandObservedUncapped: null };
 	const [noBase] = exportPersist.buildRun({ copiedAt: T1, reportGeneratedAt: G1, route: ROUTE, horizonDays: 5, config: CONFIG, rows: [{ ...copiedRow(37, 1, { report: floored }), base: undefined }] }).rows;
 	assert.deepEqual(noBase.recommendation, floored);
 	assert.equal(noBase.recommended, 1);
@@ -262,16 +262,17 @@ test('buildRun: predictions for every row of the table from its factor-1 report,
 	assert.deepEqual(run.predictions.map(p => p.typeId), [35, 36, 37, 38, 39, 40, 41], 'every row of the table, in its order');
 	assert.deepEqual(run.rows.map(r => r.typeId), [35], 'the orders are the copied rows only');
 	assert.deepEqual(Object.keys(run.context), ['35'], 'no market context for a row that was not copied');
-	assert.deepEqual(exportPersist.PREDICTION_EXTRA_FIELDS, ['roi', 'activeDaysFraction', 'rivals', 'share', 'listRoi', 'relistCostPerItemMil', 'expectedRelists', 'dailyProfitAtListingMil', 'listPriceMil', 'recentTradeCapMil', 'recentTradeCapMaxMil']);
-	assert.deepEqual(Object.keys(run.predictions[0]), ['typeId', 'name', 'isAlwaysShow', 'filteredReason', 'recommended', 'recommendation', ...exportPersist.PREDICTION_EXTRA_FIELDS]);
+	assert.deepEqual(exportPersist.PREDICTION_EXTRA_FIELDS, ['roi', 'activeDaysFraction', 'rivals', 'share', 'listRoi', 'relistCostPerItemMil', 'expectedRelists', 'dailyProfitAtListingMil', 'listPriceMil', 'recentTradeCapMil', 'recentTradeCapMaxMil', 'observedFractionVolume']);
+	assert.deepEqual(Object.keys(run.predictions[0]), ['typeId', 'name', 'isAlwaysShow', 'filteredReason', 'recommended', 'recommendation', ...exportPersist.PREDICTION_EXTRA_FIELDS, 'demandSpike', 'fillSpike']);
 	for (const key of exportPersist.PREDICTION_FIELDS) assert.equal(key in run.predictions[0], false, `${key} is the recommendation's, not repeated beside it`);
 
 	// the copied row: its prediction is the factor-1 base's, not the factor-0.7 report's the order was priced from
 	assert.deepEqual(run.predictions[0], {
 		typeId: 35, name: 'Item 35', isAlwaysShow: false, filteredReason: null, recommended: 55,
-		recommendation: { volume: 55, floored: false, stopReason: 'roi', horizonVolume: 80, costPerItemMil: 2.5, revenuePerItemMil: 3.5, sellPriceMil: 3.9, profitPerItemMil: 1, dailyProfitMil: 9, daysToClear: 7.5, dailyDemand: 4, competingVolume: 1 },
+		recommendation: { volume: 55, floored: false, stopReason: 'roi', horizonVolume: 80, costPerItemMil: 2.5, revenuePerItemMil: 3.5, sellPriceMil: 3.9, profitPerItemMil: 1, dailyProfitMil: 9, daysToClear: 7.5, dailyDemand: 4, competingVolume: 1, dailyDemandModelUncapped: null, dailyDemandObservedUncapped: null },
 		roi: 1.4, activeDaysFraction: 0.62, rivals: 1.9, share: 0.345, listRoi: 1.6, relistCostPerItemMil: 0.12, expectedRelists: 9.5,
 		dailyProfitAtListingMil: 11, listPriceMil: 4.4, recentTradeCapMil: 3.8, recentTradeCapMaxMil: 4.1,
+		observedFractionVolume: null, demandSpike: null, fillSpike: null,
 	});
 	// the listing-price figures are the base's, like the rest: the factor-0.7 report's (2.1, 20) is the order's, not the prediction
 	assert.equal(run.rows[0].roi, undefined, 'the order rows are as they were');
@@ -464,7 +465,7 @@ test('a row\'s recommendation (the factor-1 estimate) is saved with it, only its
 	const body = await makeBody();
 	const recommendation = body.rows[0].recommendation;
 	assert.deepEqual(Object.keys(recommendation), ['volume', 'floored', 'stopReason', 'horizonVolume', ...exportPersist.PREDICTION_FIELDS]);
-	assert.deepEqual(recommendation, { volume: 100, floored: false, stopReason: 'horizon', horizonVolume: 100, costPerItemMil: 1.1, revenuePerItemMil: 1.9, sellPriceMil: 2.1, profitPerItemMil: 0.8, dailyProfitMil: 16, daysToClear: 5, dailyDemand: 20, competingVolume: 3 });
+	assert.deepEqual(recommendation, { volume: 100, floored: false, stopReason: 'horizon', horizonVolume: 100, costPerItemMil: 1.1, revenuePerItemMil: 1.9, sellPriceMil: 2.1, profitPerItemMil: 0.8, dailyProfitMil: 16, daysToClear: 5, dailyDemand: 20, competingVolume: 3, dailyDemandModelUncapped: null, dailyDemandObservedUncapped: null });
 	body.rows[0].recommendation = { ...recommendation, floored: true, stopReason: null, horizonVolume: null, sellPriceMil: null, extra: 'x' };
 	body.rows[1].recommendation.stopReason = 'target';
 	const res = await app.post('/api/runs', body);
@@ -579,9 +580,10 @@ test('predictions: the page\'s run keeps every row of the table, copied or not, 
 	assert.deepEqual(saved.predictions, body.predictions);
 	assert.deepEqual(saved.predictions[3], {
 		typeId: 37, name: 'Item 37', isAlwaysShow: false, filteredReason: 'nothing to buy', recommended: 1,
-		recommendation: { volume: 1, floored: true, stopReason: 'horizon', horizonVolume: 12, costPerItemMil: 1.1, revenuePerItemMil: 1.9, sellPriceMil: 2.1, profitPerItemMil: 0.8, dailyProfitMil: 4, daysToClear: 3, dailyDemand: 5, competingVolume: 1 },
+		recommendation: { volume: 1, floored: true, stopReason: 'horizon', horizonVolume: 12, costPerItemMil: 1.1, revenuePerItemMil: 1.9, sellPriceMil: 2.1, profitPerItemMil: 0.8, dailyProfitMil: 4, daysToClear: 3, dailyDemand: 5, competingVolume: 1, dailyDemandModelUncapped: null, dailyDemandObservedUncapped: null },
 		roi: 0.7, activeDaysFraction: 0.9, rivals: 0.4, share: 0.714, listRoi: 1.9, relistCostPerItemMil: 0.05, expectedRelists: 2,
 		dailyProfitAtListingMil: 5, listPriceMil: 2.3, recentTradeCapMil: 2.2, recentTradeCapMaxMil: 2.5,
+		observedFractionVolume: null, demandSpike: null, fillSpike: null,
 	});
 	assert.equal(saved.predictions[4].isAlwaysShow, true);
 	assert.deepEqual(Object.keys(saved.context).sort(), ['34', '35'], 'context stays keyed by the copied rows');
@@ -631,7 +633,7 @@ test('predictions: a prediction from before the relist figures (P5.1 page) saves
 	assert.equal((await app.post('/api/runs', older)).status, 201);
 	const saved = app.read(body.id).predictions;
 	assert.deepEqual(saved.map(p => [p.relistCostPerItemMil, p.expectedRelists]), saved.map(() => [null, null]));
-	assert.deepEqual(Object.keys(saved[0]), ['typeId', 'name', 'isAlwaysShow', 'filteredReason', 'recommended', 'recommendation', ...exportPersist.PREDICTION_EXTRA_FIELDS]);
+	assert.deepEqual(Object.keys(saved[0]), ['typeId', 'name', 'isAlwaysShow', 'filteredReason', 'recommended', 'recommendation', ...exportPersist.PREDICTION_EXTRA_FIELDS, 'demandSpike', 'fillSpike']);
 	assert.equal(saved[2].share, body.predictions[2].share, 'the figures it did send are kept');
 	// a non-number is still refused (the validation table has those), and a recommendation still needs its prediction fields,
 	// competingVolume among them: null from a page of M2, a number from an older one
@@ -651,7 +653,7 @@ test('predictions: a prediction from before the listing-price figures (M2 page) 
 	assert.equal((await app.post('/api/runs', older)).status, 201);
 	const saved = app.read(body.id).predictions;
 	assert.deepEqual(saved.map(p => listing.map(key => p[key])), saved.map(() => [null, null, null, null, null]));
-	assert.deepEqual(Object.keys(saved[0]), ['typeId', 'name', 'isAlwaysShow', 'filteredReason', 'recommended', 'recommendation', ...exportPersist.PREDICTION_EXTRA_FIELDS]);
+	assert.deepEqual(Object.keys(saved[0]), ['typeId', 'name', 'isAlwaysShow', 'filteredReason', 'recommended', 'recommendation', ...exportPersist.PREDICTION_EXTRA_FIELDS, 'demandSpike', 'fillSpike']);
 	assert.equal(saved[3].relistCostPerItemMil, body.predictions[3].relistCostPerItemMil, 'the figures it did send are kept');
 });
 
@@ -666,8 +668,42 @@ test('predictions: only the known keys are kept, in the page\'s order', async (t
 	assert.equal((await app.post('/api/runs', noisy)).status, 201);
 	const saved = app.read(body.id);
 	assert.deepEqual(saved.predictions[2], body.predictions[2]);
-	assert.deepEqual(Object.keys(saved.predictions[2]), ['typeId', 'name', 'isAlwaysShow', 'filteredReason', 'recommended', 'recommendation', ...exportPersist.PREDICTION_EXTRA_FIELDS]);
+	assert.deepEqual(Object.keys(saved.predictions[2]), ['typeId', 'name', 'isAlwaysShow', 'filteredReason', 'recommended', 'recommendation', ...exportPersist.PREDICTION_EXTRA_FIELDS, 'demandSpike', 'fillSpike']);
 	assert.deepEqual(saved.predictions[2].recommendation, body.predictions[2].recommendation);
+});
+
+test('predictions: the spike cap\'s cut day and pair and the uncapped demands round-trip through save and list; an older page\'s entry saves them as null', async (t) => {
+	const app = await startApp(t);
+	const body = await makeBodyWithTable();
+	const spiked = structuredClone(body);
+	const demandSpike = { date: '2026-11-18', volume: 75455, highVolume: 80000, orderCount: 12, countedAs: 900 };
+	const fillSpike = { from: '2026-11-19T14:00:00.000Z', to: '2026-11-19T15:00:00.000Z', units: 300, countedAs: 15 };
+	spiked.predictions[0].demandSpike = demandSpike;
+	spiked.predictions[0].fillSpike = fillSpike;
+	spiked.predictions[1].demandSpike = { ...demandSpike, orderCount: null };
+	spiked.predictions[0].recommendation.dailyDemandModelUncapped = 4000.5;
+	spiked.predictions[0].recommendation.dailyDemandObservedUncapped = null;
+	spiked.rows[0].dailyDemandModelUncapped = 4000.5;
+	assert.equal((await app.post('/api/runs', spiked)).status, 201);
+	const store = createRunStore({ dataDir: app.dataDir, log: makeLog() });
+	const [run] = store.list({ predictions: true });
+	assert.deepEqual(run.predictions[0].demandSpike, demandSpike);
+	assert.deepEqual(run.predictions[0].fillSpike, fillSpike);
+	assert.equal(run.predictions[1].demandSpike.orderCount, null);
+	assert.equal(run.predictions[1].fillSpike, null);
+	assert.equal(run.predictions[0].recommendation.dailyDemandModelUncapped, 4000.5);
+	assert.equal(run.predictions[0].recommendation.dailyDemandObservedUncapped, null);
+	assert.equal(run.rows[0].dailyDemandModelUncapped, 4000.5);
+	assert.equal(run.predictions[2].demandSpike, null);
+
+	// a page from before them sends none of it
+	const older = await makeBodyWithTable({ copiedAt: T2, reportGeneratedAt: G2 });
+	for (const entry of older.predictions) { delete entry.demandSpike; delete entry.fillSpike; delete entry.recommendation.dailyDemandModelUncapped; delete entry.recommendation.dailyDemandObservedUncapped; }
+	for (const row of older.rows) { delete row.dailyDemandModelUncapped; delete row.dailyDemandObservedUncapped; delete row.recommendation.dailyDemandModelUncapped; delete row.recommendation.dailyDemandObservedUncapped; }
+	assert.equal((await app.post('/api/runs', older)).status, 201);
+	const saved = app.read(older.id);
+	assert.deepEqual(saved.predictions.map(p => [p.demandSpike, p.fillSpike, p.recommendation.dailyDemandModelUncapped, p.recommendation.dailyDemandObservedUncapped]), saved.predictions.map(() => [null, null, null, null]));
+	assert.deepEqual([saved.rows[0].dailyDemandModelUncapped, saved.rows[0].dailyDemandObservedUncapped], [null, null]);
 });
 
 test('predictions: the run id covers the copied rows only, so other predictions are the same run and bump copyCount', async (t) => {
@@ -701,14 +737,14 @@ test('predictions: at most MAX_PREDICTIONS, and a run of that many fits RUNS_MAX
 	assert.match(tooMany.json.detail, /predictions has more than 6000 entries/);
 	assert.deepEqual(app.files(), []);
 
-	// an entry is the recommendation (its figures once) and eleven extras: about 575 here, about 620 with real names and figures
-	assert.ok(JSON.stringify(entry).length < 600, `${JSON.stringify(entry).length} bytes an entry`);
+	// an entry is the recommendation (its figures once), eleven extras and the spike cap's two fields: about 710 here with them null, about 760 with real names and figures
+	assert.ok(JSON.stringify(entry).length < 750, `${JSON.stringify(entry).length} bytes an entry`);
 	const full = { ...body, predictions: make(MAX_PREDICTIONS) };
 	const res = await app.post('/api/runs', full);
 	assert.equal(res.status, 201, res.text);
 	assert.equal(app.read(body.id).predictions.length, MAX_PREDICTIONS);
 	const size = fs.statSync(path.join(app.runsDir, `${body.id}.json`)).size;
-	assert.ok(size < RUNS_MAX_BYTES * 0.75, `the saved file (${size} bytes) leaves room for rows and context under the size limit`);
+	assert.ok(size < RUNS_MAX_BYTES * 0.9, `the saved file (${size} bytes) leaves room for rows and context under the size limit`);
 });
 
 // ---- the seller: whose ledger the run's fee rates came from (the export page's "seller" input)
@@ -858,6 +894,14 @@ const bodyCases = [
 	['a prediction recommendation field as text', b => { b.predictions[0].recommendation.daysToClear = '5'; }, /predictions\[0\]\.recommendation\.daysToClear/],
 	['a prediction recommendation field missing', b => { delete b.predictions[1].recommendation.dailyDemand; }, /predictions\[1\]\.recommendation\.dailyDemand/],
 	['a prediction recommendation volume of 2.5', b => { b.predictions[0].recommendation.volume = 2.5; }, /predictions\[0\]\.recommendation\.volume/],
+	['a prediction demandSpike that is not an object', b => { b.predictions[0].demandSpike = 5; }, /predictions\[0\]\.demandSpike/],
+	['a prediction demandSpike with a missing key', b => { b.predictions[0].demandSpike = { date: '2026-11-18', volume: 75455, highVolume: 80000, orderCount: 12 }; }, /predictions\[0\]\.demandSpike must have exactly the keys/],
+	['a prediction demandSpike with an extra key', b => { b.predictions[0].demandSpike = { date: '2026-11-18', volume: 1, highVolume: 1, orderCount: 1, countedAs: 1, more: 1 }; }, /predictions\[0\]\.demandSpike must have exactly the keys/],
+	['a prediction demandSpike with a date that is not a day', b => { b.predictions[0].demandSpike = { date: '11-18', volume: 1, highVolume: 1, orderCount: null, countedAs: 1 }; }, /predictions\[0\]\.demandSpike\.date/],
+	['a prediction demandSpike with a volume as text', b => { b.predictions[0].demandSpike = { date: '2026-11-18', volume: '1', highVolume: 1, orderCount: null, countedAs: 1 }; }, /predictions\[0\]\.demandSpike\.volume/],
+	['a prediction fillSpike with a time that is not a stamp', b => { b.predictions[0].fillSpike = { from: 'noon', to: '2026-11-19T15:00:00.000Z', units: 300, countedAs: 15 }; }, /predictions\[0\]\.fillSpike\.from/],
+	['a prediction fillSpike with units not finite', b => { b.predictions[0].fillSpike = { from: '2026-11-19T14:00:00.000Z', to: '2026-11-19T15:00:00.000Z', units: null, countedAs: 15 }; }, /predictions\[0\]\.fillSpike\.units/],
+	['a prediction recommendation dailyDemandModelUncapped as text', b => { b.predictions[0].recommendation.dailyDemandModelUncapped = '5'; }, /predictions\[0\]\.recommendation\.dailyDemandModelUncapped/],
 	['a type listed twice in predictions', b => { b.predictions[1].typeId = b.predictions[0].typeId; }, /predictions\[1\]\.typeId .* listed twice/],
 ];
 for (const [label, mutate, detail] of bodyCases) {

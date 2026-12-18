@@ -6,8 +6,16 @@
 //                       was in band (price <= best station sell price at that sample x (1 + band))
 //   avgDaysIdle         covered days / repriceEvents; with none, the covered days and censored
 //   undercutsPerDay     re-prices or new orders priced below the previous sample's best, per day
-//   fillsPerDay         volumeRemain drops of orders present in two consecutive samples, per day
+//   fillsPerDay         volumeRemain drops of orders present in two consecutive samples, per day,
+//                       with the spike cap applied: the volume-covered sample pair with the most
+//                       fills counts at most `spikeCapMultiple` (default 3; non-finite or <= 0
+//                       disables) x the next-biggest pair's fills (read as at least 1 unit); with
+//                       under two pairs, no cap
+//   fillsPerDayUncapped the same figure without the cap
 //   vanishedUnitsPerDay volumeRemain of orders gone between two samples (fill or withdrawal), per day
+//                       (not capped: reported beside, never blended)
+//   fillSpike           null, or {from, to, units, countedAs}: the cut pair's two sample times
+//                       (ISO), its raw fills and what it counted as (whole units)
 //   stockTrendPerDay    least-squares slope of the in-band sell volume, units per day
 // "Per day" is per covered day. Covered time is the union of the intervals between consecutive
 // samples no further apart than an acceptable gap, clipped to the window; a lone sample covers
@@ -78,7 +86,7 @@
 		return sxx === 0 ? null : sxy / sxx;
 	};
 
-	const computeMarketStats = ({ log, stationId, now, windowDays = 3, ordersPerDay = 1, supplyBand = 0.75 }) => {
+	const computeMarketStats = ({ log, stationId, now, windowDays = 3, ordersPerDay = 1, supplyBand = 0.75, spikeCapMultiple = 3 }) => {
 		const nowMs = toMs(now);
 		if (!Number.isFinite(nowMs)) throw new TypeError('computeMarketStats: now must be a time');
 		if (!(Number.isFinite(windowDays) && windowDays > 0)) throw new RangeError('computeMarketStats: windowDays must be > 0');
@@ -164,20 +172,44 @@
 
 		// Volume: over each volume-covered pair, drops of orders present in both and the remaining
 		// volume of orders present only in the first.
-		let fills = 0;
 		let vanished = 0;
+		const pairFills = []; // one entry per volume-covered pair: {i, units}
 		const volumeSampleIdx = new Set();
 		for (let i = 1; i < n; i++) {
 			if (pairCovered(times[i - 1], times[i], volumeGapMs)) {
 				volumeSampleIdx.add(i - 1);
 				volumeSampleIdx.add(i);
+				let pairUnits = 0;
 				for (let k = 0; k < orders.length; k++) {
 					const prev = state[i - 1][k];
 					const next = state[i][k];
 					if (prev === null) continue;
 					if (next === null) vanished += prev.volumeRemain;
-					else fills += Math.max(0, prev.volumeRemain - next.volumeRemain);
+					else pairUnits += Math.max(0, prev.volumeRemain - next.volumeRemain);
 				}
+				pairFills.push({ i, units: pairUnits });
+			}
+		}
+		const fillsUncapped = pairFills.reduce((sum, p) => sum + p.units, 0);
+
+		// Spike cap: the pair with the most fills counts at most spikeCapMultiple x the runner-up
+		// pair's fills; with fewer than two covered pairs there is no runner-up, and an equal biggest
+		// pair is not cut. Pairs are compared in RAW units, not units per hour: they can be of uneven
+		// length (five-minute watch samples beside hourly ones), and raw units was the chosen
+		// comparison (plan 2026-12-10, P1.1b). A big fill is a big fill whatever the sample spacing. The
+		// runner-up is read as at least one unit, so the cap is never below spikeCapMultiple units: a lone
+		// small fill on a quiet type stands, a lone huge one counts as a few.
+		let fills = fillsUncapped;
+		let fillSpike = null;
+		if (Number.isFinite(spikeCapMultiple) && spikeCapMultiple > 0 && pairFills.length >= 2) {
+			let top = pairFills[0];
+			for (const p of pairFills) if (p.units > top.units) top = p;
+			let second = null;
+			for (const p of pairFills) if (p !== top && (second === null || p.units > second.units)) second = p;
+			const countedAs = Math.round(spikeCapMultiple * Math.max(1, second.units));
+			if (top.units > countedAs) {
+				fills = fillsUncapped - top.units + countedAs;
+				fillSpike = { from: new Date(times[top.i - 1]).toISOString(), to: new Date(times[top.i]).toISOString(), units: top.units, countedAs };
 			}
 		}
 
@@ -207,7 +239,9 @@
 			censored,
 			undercutsPerDay: perEventsDay(undercuts),
 			fillsPerDay: perVolumeDay(fills),
+			fillsPerDayUncapped: perVolumeDay(fillsUncapped),
 			vanishedUnitsPerDay: perVolumeDay(vanished),
+			fillSpike,
 			stockTrendPerDay: trend === null ? null : round4(trend)
 		};
 	};

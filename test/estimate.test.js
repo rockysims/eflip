@@ -511,7 +511,7 @@ test('regression: realistic fixture produces the full report shape', () => {
 	assert.equal(JSON.stringify(srcOrders), before);
 
 	// the observed-figure fields: all at their no-observation values here (see the 'observed' tests below)
-	const OBSERVED_KEYS = ['observedFractionEvents', 'observedFractionVolume', 'dailyDemandModel', 'dailyDemandObserved', 'rivalsModel', 'rivalsObserved', 'avgDaysIdle', 'avgDaysIdleCensored', 'stockTrendPerDay', 'observedCoverage'];
+	const OBSERVED_KEYS = ['observedFractionEvents', 'observedFractionVolume', 'dailyDemandModel', 'dailyDemandModelUncapped', 'demandSpike', 'dailyDemandObserved', 'dailyDemandObservedUncapped', 'fillSpike', 'rivalsModel', 'rivalsObserved', 'avgDaysIdle', 'avgDaysIdleCensored', 'stockTrendPerDay', 'observedCoverage'];
 	const CONTEXT_KEYS = ['activeDays', 'supplyVolume', 'sellPriceMil', 'srcBestSellPriceMil', 'destBestSellPriceMil', 'destBestBuyPriceMil', 'destSellOrderCount', 'stopReason', 'stopPriceMil', 'stopRoi', 'horizonVolume', 'targetVolume', 'floored', ...OBSERVED_KEYS];
 	assert.ok(!('competingVolume' in report), 'the share replaced the stock subtraction');
 	assert.deepEqual(Object.keys(report).sort(), [
@@ -536,13 +536,14 @@ test('regression: realistic fixture produces the full report shape', () => {
 		'relistCostPerItemMil',
 		'revenuePerItemMil',
 		'roi',
+		'rivalModel',
 		'rivals',
 		'share',
 		'volume',
 		...CONTEXT_KEYS
 	].sort());
 	for (const [key, val] of Object.entries(report)) {
-		if (key === 'filteredReason' || key === 'stopReason' || key === 'floored' || key === 'capBoundSellPrice') continue; // text and booleans
+		if (key === 'filteredReason' || key === 'stopReason' || key === 'floored' || key === 'capBoundSellPrice' || key === 'rivalModel') continue; // text and booleans
 		if (val === null && (key === 'stopPriceMil' || key === 'stopRoi')) continue; // null when the demand cap bound
 		if (val === null && key === 'targetVolume') continue; // null for a recommendation
 		if (key === 'avgDaysIdleCensored') { assert.equal(val, false); continue; } // a boolean
@@ -570,7 +571,11 @@ test('regression: realistic fixture produces the full report shape', () => {
 		observedFractionEvents: 0,
 		observedFractionVolume: 0,
 		dailyDemandModel: 2.83, // = dailyDemand: nothing observed
+		dailyDemandModelUncapped: 2.83, // the spike cap cut nothing here (the biggest day's volume is within 3x the runner-up)
+		demandSpike: null,
 		dailyDemandObserved: null,
+		dailyDemandObservedUncapped: null,
+		fillSpike: null,
 		rivalsModel: 1.26, // = rivals
 		rivalsObserved: null,
 		avgDaysIdle: null,
@@ -590,6 +595,7 @@ test('regression: realistic fixture produces the full report shape', () => {
 		daysToClear: 4.77, // 6 / (2.83 x 0.443)
 		daysOfSupply: 6.7, // 19 within 75% of sellPrice (31.0M is inside) / ~2.834
 		rivals: 1.26, // 0.75^1.25 + 0.75^2.08 + 0.75^16.7 (all within the 75% band)
+		rivalModel: 'decay', // the default rule
 		share: 0.443, // 1 / (1 + 1.2554)
 		relistCostPerItemMil: 1.84, // 6.277 relists x 2.4% x 24.49M x half the stock = 1.845M, truncated
 		expectedRelists: 6.28, // 1.2554 rivals x 1 a day x 5 days
@@ -1302,4 +1308,241 @@ test('listing figures: a floored row uses its 1 unit; an empty book and a row wi
 	assert.equal(noPace.daysToClear, null);
 	assert.equal(noPace.listRoi, noPace.roi);
 	assert.equal(noPace.dailyProfitAtListingMil, null);
+});
+
+// ---- the spike cap (SPIKE_CAP_MULTIPLE): the biggest profitable day counts at most K x the runner-up
+
+const spikeReport = (destDays, config = {}, observed = null) => computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays, now: NOW, config, observed });
+// every other day empty, so the listed volumes are the whole history
+const onlyDays = (volumes, extra = {}) => Object.entries(volumes).map(([age, volume]) => ({ ...flatDay(Number(age), 10 * M, volume), ...(extra[age] || {}) }));
+const demandOf = (days, config = {}) => {
+	const weighted = days.reduce((sum, d) => sum + recencyWeight(Math.max(1, dayAge(d.date, NOW)), defaultConfig.RECENCY_HALF_LIFE_DAYS) * d.volume, 0);
+	return weighted / weightTotal;
+};
+
+test('spike cap: one huge day among 300, 250 and 200 counts as 3 x 300 = 900, and the demand follows', () => {
+	const days = onlyDays({ 1: 300, 2: 250, 3: 200, 4: 75455 }, { 4: { order_count: 41 } });
+	const report = spikeReport(days);
+	const capped = [{ ...days[0] }, { ...days[1] }, { ...days[2] }, { ...days[3], volume: 900 }];
+	approx(report.dailyDemandModel, round2Of(demandOf(capped)), 0.006);
+	approx(report.dailyDemandModelUncapped, round2Of(demandOf(days)), 0.006);
+	assert.ok(report.dailyDemandModelUncapped > report.dailyDemandModel);
+	assert.equal(report.dailyDemand, report.dailyDemandModel); // no observation: the blend is the capped model
+	assert.deepEqual(report.demandSpike, { date: dateForAge(4), volume: 75455, highVolume: 75455, orderCount: 41, countedAs: 900 });
+});
+
+test('spike cap: two big days both stand (the runner-up is big too)', () => {
+	const days = onlyDays({ 1: 40, 2: 5000, 3: 4000, 4: 30 });
+	const report = spikeReport(days);
+	assert.equal(report.demandSpike, null);
+	assert.equal(report.dailyDemandModel, report.dailyDemandModelUncapped);
+});
+
+test('spike cap: equal top two days cut nothing, and exactly K x the runner-up is not cut', () => {
+	assert.equal(spikeReport(onlyDays({ 1: 100, 2: 5000, 3: 5000 })).demandSpike, null);
+	assert.equal(spikeReport(onlyDays({ 1: 100, 2: 900, 3: 300 })).demandSpike, null);
+});
+
+test('spike cap: the runner-up reads as at least one unit, so a lone big day counts as K units, never 0', () => {
+	// a profitable day of 0 units beside one of 2,000: the cap is 3 x max(1, 0) = 3
+	const lone = spikeReport(onlyDays({ 1: 0, 2: 2000 }));
+	assert.equal(lone.demandSpike.countedAs, 3);
+	assert.equal(lone.demandSpike.highVolume, 2000);
+	assert.ok(lone.dailyDemandModel > 0, 'the lone day still counts a little');
+	assert.equal(spikeReport(onlyDays({ 1: 0, 2: 3 })).demandSpike, null, 'a lone 3 is within the floor');
+	assert.equal(spikeReport(onlyDays({ 1: 0, 2: 4 })).demandSpike.countedAs, 3, 'a lone 4 is cut to the floor');
+});
+
+test('spike cap: a single profitable day is never capped (no runner-up)', () => {
+	const report = spikeReport(onlyDays({ 3: 75455 }));
+	assert.equal(report.demandSpike, null);
+	assert.equal(report.dailyDemandModel, report.dailyDemandModelUncapped);
+	assert.ok(report.dailyDemandModel > 0);
+});
+
+test('spike cap: a missing or non-finite order_count is null in the spike', () => {
+	const days = onlyDays({ 1: 300, 2: 250, 4: 75455 }, { 4: { order_count: undefined } });
+	assert.equal(spikeReport(days).demandSpike.orderCount, null);
+});
+
+test('spike cap: SPIKE_CAP_MULTIPLE 0 (or non-finite) restores the uncapped figures, and a realistic fixture is unchanged by the default', () => {
+	const days = onlyDays({ 1: 300, 2: 250, 3: 200, 4: 75455 });
+	for (const off of [0, -1, NaN, Infinity]) {
+		const report = spikeReport(days, { SPIKE_CAP_MULTIPLE: off });
+		assert.equal(report.demandSpike, null);
+		assert.equal(report.dailyDemandModel, report.dailyDemandModelUncapped);
+		assert.equal(report.dailyDemandModel, spikeReport(days).dailyDemandModelUncapped);
+	}
+	// the realistic regression fixture (no day to cut): the cap on or off gives the same demand fields
+	const destDays = [];
+	for (let age = 60; age >= 1; age--) {
+		if (age % 7 === 3) continue;
+		const base = 25 * M + ((age * 7919) % 11 - 5) * 0.2 * M;
+		const spike = age === 12;
+		destDays.push({ date: dateForAge(age), average: spike ? base * 1.4 : base, highest: spike ? base * 2 : base * 1.08, lowest: base * 0.9, volume: 4 + (age % 5), order_count: 3 });
+	}
+	const srcOrders = [sellOrder(9.8 * M, 5, 10), sellOrder(10.2 * M, 12, 10)];
+	const destOrders = [sellOrder(24.5 * M, 6, 30), sellOrder(26.0 * M, 3, 50)];
+	const pick = r => ({ dailyDemand: r.dailyDemand, dailyDemandModel: r.dailyDemandModel, volume: r.volume, daysToClear: r.daysToClear, dailyProfitMil: r.dailyProfitMil });
+	const on = computeItemReport({ srcOrders, destOrders, destDays, now: NOW });
+	const off = computeItemReport({ srcOrders, destOrders, destDays, now: NOW, config: { SPIKE_CAP_MULTIPLE: 0 } });
+	assert.deepEqual(pick(on), pick(off));
+	assert.equal(on.demandSpike, null);
+});
+
+test('spike cap: observed fillsPerDayUncapped and fillSpike pass through; without them both are null', () => {
+	const fillSpike = { sample: '2026-05-31T10:00:00.000Z', fills: 900, countedAs: 90 };
+	const withThem = baseReport(observedOf({ fillsPerDay: 20, fillsPerDayUncapped: 31.456, fillSpike }));
+	assert.equal(withThem.dailyDemandObservedUncapped, 31.46);
+	assert.deepEqual(withThem.fillSpike, fillSpike);
+	assert.equal(withThem.dailyDemandObserved, 20);
+	assert.equal(withThem.dailyDemand, 20); // the blend uses the (capped) fillsPerDay
+	const without = baseReport(observedOf());
+	assert.equal(without.dailyDemandObservedUncapped, null);
+	assert.equal(without.fillSpike, null);
+	assert.equal(baseReport(null).fillSpike, null);
+});
+
+// ---- RIVAL_MODEL 'rate': each order's idle time read as its owner's re-price rate (plan 2026-12-10, M2)
+
+const RATE = { RIVAL_MODEL: 'rate' };
+// one or more in-band sellers at 9M against demand 10/day over 5 days, relists not charged (see workedExample)
+const rateExample = (destOrders, config = {}) => workedExample(destOrders, { ...RATE, ...config });
+
+test('rate: one in-band seller\'s idle time reads as a re-price rate a day, 1 / (2 x idle days)', () => {
+	// 12 h idle: 1 a day, as often as we re-price: 1 rival, share 1/2
+	const twelve = rateExample([sellOrder(9 * M, 30, 12)]);
+	assert.equal(twelve.rivalModel, 'rate');
+	assert.equal(twelve.rivals, 1);
+	assert.equal(twelve.rivalsModel, 1);
+	assert.equal(twelve.rivalsObserved, null);
+	assert.equal(twelve.share, 0.5);
+	// 3 h idle: 4 a day, four times the competition: share 1/5 (the decay rule read 0.75^0.125 = 0.96 rivals)
+	const three = rateExample([sellOrder(9 * M, 30, 3)]);
+	assert.equal(three.rivals, 4);
+	assert.equal(three.share, 0.2);
+	assert.equal(three.horizonVolume, 10); // 10/day x 1/5 x 5
+	// 10 days idle: 1 / 20 = 0.05 a day: share 1 / 1.05 = 0.952
+	const ten = rateExample([sellOrder(9 * M, 30, 240)]);
+	assert.equal(ten.rivals, 0.05);
+	assert.equal(ten.share, 0.952);
+	// 5 minutes idle reads as the 1-hour floor: 1 / (2 x 1/24) = 12 a day, the cap; share 1/13
+	const fresh = rateExample([sellOrder(9 * M, 30, 5 / 60)]);
+	assert.equal(fresh.rivals, 12);
+	assert.equal(fresh.share, 0.077);
+	// the cap and the floor each bind on their own: a half-hour floor reads 24, cut to the cap of 12; a cap of
+	// 100 leaves the 1-hour floor's 12
+	assert.equal(rateExample([sellOrder(9 * M, 30, 5 / 60)], { RIVAL_MIN_IDLE_HOURS: 0.5 }).rivals, 12);
+	assert.equal(rateExample([sellOrder(9 * M, 30, 5 / 60)], { RIVAL_MIN_IDLE_HOURS: 0.5, RIVAL_RATE_CAP: 100 }).rivals, 24);
+	assert.equal(rateExample([sellOrder(9 * M, 30, 5 / 60)], { RIVAL_RATE_CAP: 100 }).rivals, 12);
+	// two sellers at 12 h: 2 a day, 2 rivals
+	const two = rateExample([sellOrder(9 * M, 30, 12), sellOrder(9.2 * M, 30, 12)]);
+	assert.equal(two.rivals, 2);
+	assert.equal(two.share, 0.333);
+});
+
+test('rate: proximity still applies, a seller at 10x the band edge counts its rate x (1/10)^2', () => {
+	// sell price ~1M, band edge 1.75M: the 1M seller at 12 h counts 1, the 17.5M seller at 3 h 4 x 0.01 = 0.04
+	const report = computeItemReport({ srcOrders: [sellOrder(0.1 * M, 1000)], destOrders: [sellOrder(1 * M, 1, 12), sellOrder(17.5 * M, 1, 3)], destDays: baseDays(), now: NOW, config: RATE });
+	approx(report.rivals, 1.04, 0.001);
+	// twice the edge: 4 x 1/4 = 1 more
+	const twice = computeItemReport({ srcOrders: [sellOrder(0.1 * M, 1000)], destOrders: [sellOrder(1 * M, 1, 12), sellOrder(3.5 * M, 1, 3)], destDays: baseDays(), now: NOW, config: RATE });
+	approx(twice.rivals, 2, 0.001);
+});
+
+test('rate: relists are the undercuts we answer at our next check, H x our rate x (1 - e^(-R / our rate))', () => {
+	// R = 0.2 (one in-band seller 2.5 days idle): 5 x (1 - e^-0.2) = 0.906, about R x H = 1
+	const slow = rateExample([sellOrder(9 * M, 30, 60)]);
+	assert.equal(slow.rivals, 0.2);
+	assert.equal(slow.expectedRelists, 0.91);
+	approx(5 * (1 - Math.exp(-0.2)), 0.906, 0.001);
+	// R = 40 (observed, full coverage): every daily check finds us undercut, 5 relists, never R x H = 200
+	const busy = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW, observed: observedOf({ undercutsPerDay: 40 }), config: RATE });
+	assert.equal(busy.rivals, 40);
+	assert.equal(busy.expectedRelists, 5);
+	// R = 0: no relists, no charge
+	const calm = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW, observed: observedOf({ undercutsPerDay: 0 }), config: RATE });
+	assert.equal(calm.rivals, 0);
+	assert.equal(calm.share, 1);
+	assert.equal(calm.expectedRelists, 0);
+	assert.equal(calm.relistCostPerItemMil, 0);
+	// our rate 2 against R = 2: 1 rival in units of us, share 1/2, relists 5 x 2 x (1 - e^-1) = 6.32
+	const twice = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW, observed: observedOf({ undercutsPerDay: 2 }), config: { ...RATE, OUR_REPRICES_PER_DAY: 2 } });
+	assert.equal(twice.rivals, 1);
+	assert.equal(twice.rivalsObserved, 1);
+	assert.equal(twice.share, 0.5);
+	assert.equal(twice.expectedRelists, 6.32);
+	// REPRICES_PER_RIVAL_PER_DAY is not read under 'rate'; a cadence that is not a positive number reads as the default 1
+	const once = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW, observed: observedOf({ undercutsPerDay: 2 }), config: RATE });
+	assert.deepEqual(computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW, observed: observedOf({ undercutsPerDay: 2 }), config: { ...RATE, REPRICES_PER_RIVAL_PER_DAY: 0 } }), once);
+	assert.deepEqual(computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW, observed: observedOf({ undercutsPerDay: 2 }), config: { ...RATE, OUR_REPRICES_PER_DAY: 0 } }), once);
+});
+
+test('rate: the observed undercuts a day blend with the model\'s rate by the events coverage', () => {
+	// fully covered: the 3 undercuts a day are the rivals' rate, 3 rivals in units of our once a day
+	const full = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: [sellOrder(9 * M, 30, 12)], destDays: baseDays(), now: NOW, observed: observedOf({ undercutsPerDay: 3 }), config: RATE });
+	assert.equal(full.rivalsObserved, 3);
+	assert.equal(full.rivalsModel, 1);
+	assert.equal(full.rivals, 3);
+	assert.equal(full.share, 0.25);
+	// half covered, one 12-h seller: 0.5 x 3 + 0.5 x 1 = 2
+	const half = computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: [sellOrder(9 * M, 30, 12)], destDays: baseDays(), now: NOW, observed: withFractions(0.5, 0, { undercutsPerDay: 3 }), config: RATE });
+	assert.equal(half.rivals, 2);
+	assert.equal(half.share, 0.333);
+	assert.equal(half.dailyDemand, 10, 'no volume coverage: the model demand');
+});
+
+test('rate: the worked examples (demand 10/day, horizon 5)', () => {
+	// one seller 12 h idle: 1 a day, share 1/2: 10 x 1/2 x 5 = 25 units, 5 days to clear (as under 'decay')
+	const one = rateExample([sellOrder(9 * M, 30, 12)]);
+	assert.equal(one.horizonVolume, 25);
+	assert.equal(one.volume, 25);
+	assert.equal(one.daysToClear, 5);
+	// the same seller 20 days idle: 1 / 40 = 0.025 a day, share 1 / 1.025 = 0.9756: 10 x 0.9756 x 5 = 48.8 => 48
+	// (the decay rule's 0.75^20 = 0.003 gave 49; the rate falls off as 1 / idle, slower than 0.75^idle)
+	const idle = rateExample([sellOrder(9 * M, 30, 20 * 24)]);
+	assert.equal(idle.rivals, 0.03); // 0.025, rounded
+	assert.equal(idle.share, 0.976);
+	assert.equal(idle.horizonVolume, 48);
+	assert.equal(idle.volume, 48);
+	// three sellers 12 h idle: 3 a day, share 1/4: 10 x 1/4 x 5 = 12.5 => 12 (as under 'decay')
+	const three = rateExample([sellOrder(9 * M, 20, 12), sellOrder(9.2 * M, 20, 12), sellOrder(9.5 * M, 20, 12)]);
+	assert.equal(three.rivals, 3);
+	assert.equal(three.share, 0.25);
+	assert.equal(three.horizonVolume, 12);
+	assert.equal(three.daysToClear, 4.8);
+});
+
+test('RIVAL_MODEL: \'decay\' is the default and the report says so; \'decay\' or an unknown value give the default report', () => {
+	assert.equal(defaultConfig.RIVAL_MODEL, 'decay');
+	for (const observed of [null, observedOf(), withFractions(0.5, 0.5)]) {
+		const base = baseReport(observed);
+		assert.equal(base.rivalModel, 'decay');
+		const run = config => computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW, observed, config });
+		assert.deepEqual(run({ RIVAL_MODEL: 'decay' }), base);
+		assert.deepEqual(run({ RIVAL_MODEL: 'Rate' }), base, 'an unknown rule reads as decay');
+		assert.deepEqual(run({ RIVAL_MODEL: undefined }), { ...base });
+	}
+	// and the base fixture's decay figures stand: 2 x 0.75^2 rivals
+	assert.equal(baseReport(null).rivals, Math.round(BASE_RIVALS * 100) / 100);
+});
+
+test('rate: an order idle longer than RIVAL_MAX_IDLE_DAYS counts 0 (the 1 / idle tail); decay ignores it', () => {
+	// 31 days idle: past the 30-day cutoff, no rival; 29 days still reads 1 / 58
+	assert.equal(rateExample([sellOrder(9 * M, 30, 31 * 24)]).rivals, 0);
+	approx(rateExample([sellOrder(9 * M, 30, 29 * 24)], {}).share, 1 / (1 + 1 / 58), 0.0005);
+	assert.equal(rateExample([sellOrder(9 * M, 30, 29 * 24)]).rivals, 0.02); // 0.0172, rounded
+	// the base fixture's 60-day order carries 0: only the two 2-day sellers count, 2 x 1/4 = 0.5
+	const run = config => computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW, config: { ...RATE, ...config } });
+	assert.equal(run({}).rivals, 0.5);
+	// the cutoff off (0, or not a number) restores the 60-day order's 1 / 120 = 0.0083 reading
+	const sixty = config => computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: [sellOrder(9 * M, 30, 60 * 24)], destDays: baseDays(), now: NOW, config: { ...RATE, ...config } });
+	assert.equal(sixty({}).rivals, 0);
+	assert.equal(sixty({ RIVAL_MAX_IDLE_DAYS: 0 }).rivals, 0.01); // 0.0083, rounded
+	assert.equal(sixty({ RIVAL_MAX_IDLE_DAYS: 'never' }).rivals, 0.01);
+	approx(sixty({ RIVAL_MAX_IDLE_DAYS: 0 }).share, 1 / (1 + 1 / 120), 0.0005);
+	assert.equal(run({ RIVAL_MAX_IDLE_DAYS: 0 }).rivals, 0.51);
+	// 'decay' reads no cutoff: the same figures with it at 1 day or off
+	assert.deepEqual(baseReport(null), computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW, config: { RIVAL_MAX_IDLE_DAYS: 1 } }));
+	assert.deepEqual(baseReport(null), computeItemReport({ srcOrders: [sellOrder(1 * M, 1000)], destOrders: baseDest(), destDays: baseDays(), now: NOW, config: { RIVAL_MAX_IDLE_DAYS: 0 } }));
 });

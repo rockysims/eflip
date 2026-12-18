@@ -43,25 +43,25 @@ const STORED_TYPES = [34, 50, 51, 54, 55];
 
 const recommendation = (over) => ({
 	volume: 1, floored: false, stopReason: 'horizon', horizonVolume: 1, costPerItemMil: 1, revenuePerItemMil: 1.5, sellPriceMil: 1.7,
-	profitPerItemMil: 0.5, dailyProfitMil: 0.1, daysToClear: 5, dailyDemand: 1, competingVolume: null, ...over
+	profitPerItemMil: 0.5, dailyProfitMil: 0.1, daysToClear: 5, dailyDemand: 1, competingVolume: null, dailyDemandModelUncapped: null, dailyDemandObservedUncapped: null, ...over
 });
 const prediction = (typeId, rec, over = {}) => ({
 	typeId, name: `Item ${typeId}`, isAlwaysShow: false, filteredReason: null, recommended: rec.volume, recommendation: rec,
 	roi: 1.6, activeDaysFraction: 0.5, rivals: 0, share: 1, listRoi: null, relistCostPerItemMil: 0, expectedRelists: 0,
-	dailyProfitAtListingMil: null, listPriceMil: null, recentTradeCapMil: null, recentTradeCapMaxMil: null, ...over
+	dailyProfitAtListingMil: null, listPriceMil: null, recentTradeCapMil: null, recentTradeCapMaxMil: null, observedFractionVolume: null, ...over
 });
 const withoutM4 = (p) => {
 	const { dailyProfitAtListingMil, listPriceMil, recentTradeCapMil, recentTradeCapMaxMil, ...rest } = p;
 	return rest;
 };
 
-const REC34 = recommendation({ volume: 20, horizonVolume: 20, costPerItemMil: 1.1, revenuePerItemMil: 1.9, sellPriceMil: 2.1, profitPerItemMil: 0.8, dailyProfitMil: 3.2, dailyDemand: 8 });
+const REC34 = recommendation({ volume: 20, horizonVolume: 20, costPerItemMil: 1.1, revenuePerItemMil: 1.9, sellPriceMil: 2.1, profitPerItemMil: 0.8, dailyProfitMil: 3.2, dailyDemand: 8, dailyDemandModelUncapped: 12, dailyDemandObservedUncapped: 20 });
 const M4_34 = { listRoi: 2.0, dailyProfitAtListingMil: 3.6, listPriceMil: 2.3, recentTradeCapMil: 2.1, recentTradeCapMaxMil: 2.15 };
 const PREDICTIONS_A = [
 	// copied; clears 1.1 × 1.5 ÷ 0.896 = 1.84M
-	prediction(34, REC34, { roi: 1.73, activeDaysFraction: 0.9, rivals: 1, share: 0.5, relistCostPerItemMil: 0.021, expectedRelists: 5, ...M4_34 }),
+	prediction(34, REC34, { roi: 1.73, activeDaysFraction: 0.9, rivals: 1, share: 0.5, relistCostPerItemMil: 0.021, expectedRelists: 5, observedFractionVolume: 0.5, ...M4_34 }),
 	// nothing to buy; clears 3 × 1.5 ÷ 0.896 = 5.02M, and the window reached 5.5M: a miss
-	prediction(50, recommendation({ volume: 1, floored: true, stopReason: 'roi', horizonVolume: 3, costPerItemMil: 3.0, revenuePerItemMil: 4.0, sellPriceMil: 4.5, profitPerItemMil: 1.0, dailyProfitMil: 0.2, dailyDemand: 0.6 }),
+	prediction(50, recommendation({ volume: 1, floored: true, stopReason: 'roi', horizonVolume: 3, costPerItemMil: 3.0, revenuePerItemMil: 4.0, sellPriceMil: 4.5, profitPerItemMil: 1.0, dailyProfitMil: 0.2, dailyDemand: 0.6, dailyDemandModelUncapped: 0.6 }),
 		{ filteredReason: 'nothing to buy', activeDaysFraction: 0.3, listPriceMil: 4.8, recentTradeCapMil: 4.5, recentTradeCapMaxMil: 4.6 }),
 	// shown, not copied; clears 1.67M, the window reached 1.5M: a wrong accept
 	prediction(51, recommendation({ volume: 6, horizonVolume: 6, costPerItemMil: 1.0, revenuePerItemMil: 1.6, sellPriceMil: 1.8, profitPerItemMil: 0.6, dailyProfitMil: 0.72, dailyDemand: 2.4 }),
@@ -206,6 +206,7 @@ test('a usage error exits 2 with the usage line; --help exits 0', async (t) => {
 	assert.match(ctx.errors.join('\n'), /--horizon needs whole days[\s\S]*usage: node scripts\/backtest\.js/);
 	assert.equal(await ctx.run(['--help']), 0);
 	assert.match(ctx.text(), /^usage: node scripts\/backtest\.js/);
+	assert.match(ctx.text(), /^\s+The quantity table also scores the rivals as a re-price rate \(RIVAL_MODEL 'rate'\)/m, 'the help names the comparison');
 });
 
 test('no runs since the date: one line, exit 2, and the data directory is not created', async (t) => {
@@ -264,7 +265,21 @@ test('a run scores the price rules, the quantity, the filters and the relists, f
 	assert.match(text, /^realized ÷ predicted profit\/unit\s+1\s+1\.04\s+/m);
 	// the window's sell-side volume ÷ (daily demand × days): 0 (54), 0.19 (52), 0.21 (51), 0.33 (55), 0.40 (50), 0.41 (34)
 	assert.match(text, /^market volume ÷ predicted demand\s+6\s+0\.27\s+/m);
+	// the same against the uncapped blend, for the two predictions that carry one: 34's blend is 0.5 × 20 + 0.5 × 12 = 16
+	// a day (0.41 × 8 ÷ 16 = 0.21), 50's is its model's 0.6 (0.40, as capped)
+	assert.match(text, /^market volume ÷ predicted demand, uncapped\s+2\s+0\.3\d\s+/m);
 	assert.match(text, /^sold out in the window: 1 of 2 \(0\.50\)$/m);
+	// the same rows with the rivals as a re-price rate (RIVAL_MODEL 'rate'), from the context run A saved: type 34's only
+	// destination order was issued 2026-11-13T08:00Z, 25.5 h before the report (reportGeneratedAt 2026-11-14T09:30Z), so
+	// 1 / (2 x 1.0625 days) = 0.47 rivals and a share of 0.68 (the decay lines above keep their figures); run B's context
+	// was trimmed, so only 34 counts: n 1; the thin history recommends 1 unit, 15 sold ÷ 1
+	// the self-check: the same inputs under 'decay' against the saved recommendation. The fixture's saved 20 units are
+	// hand-made, not what the estimate gives on its one-row history (1 unit), so 34 does NOT reproduce: the check names it
+	assert.match(text, /^re-estimate check: 0 of 1 rows reproduce the saved recommendation under 'decay' \(0 within 1 unit\); not exact: 34 saved 20 vs 1$/m);
+	assert.match(text, /^sold ÷ recommended, rivals as decay \(re-estimated\)\s+1\s+15\.00\s+15\.00\s+15\.00\s+15\.00$/m);
+	assert.match(text, /^rivals as a rate: 1 of the 2 scored copied rows estimated again/m);
+	assert.match(text, /^sold ÷ recommended, rivals as a rate\s+1\s+15\.00\s+15\.00\s+15\.00\s+15\.00$/m);
+	assert.match(text, /^predicted share, rivals as a rate\s+1\s+0\.68\s+0\.68\s+0\.68\s+0\.68$/m);
 
 	// filters over run A's predictions with history: 34 accepted, cleared; 50 rejected, cleared; 51 accepted, not;
 	// 52 accepted (old: rejected, active days 0.15), cleared; 54 rejected, no trades
@@ -311,4 +326,10 @@ test('--horizon replaces each run\'s horizon and --rules narrows the price table
 	assert.match(text, /^capList\s+all\s+2\s+1\s+0\.50\s+\S+\s+\S+\s+\S+\s+2$/m);
 	assert.ok(!/^capMean/m.test(text) && !/^capMax/m.test(text), 'only the rule asked for');
 	assert.match(text, /^sold ÷ bought\s+0\s+-/m);
+	// no realized sales, so no re-estimate either: both rate lines print with n 0
+	assert.match(text, /^rivals as a rate: 0 of the 0 scored copied rows/m);
+	assert.match(text, /^sold ÷ recommended, rivals as a rate\s+0\s+-\s+-\s+-\s+-$/m);
+	assert.match(text, /^predicted share, rivals as a rate\s+0\s+-\s+-\s+-\s+-$/m);
+	assert.match(text, /^re-estimate check: 0 of 0 rows reproduce the saved recommendation under 'decay' \(0 within 1 unit\)$/m);
+	assert.match(text, /^sold ÷ recommended, rivals as decay \(re-estimated\)\s+0\s+-/m);
 });
