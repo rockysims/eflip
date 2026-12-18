@@ -172,3 +172,59 @@ default and lands the page words. Amend here.
 `lib/runs.js`, `public/backtest-calc.js`, `scripts/backtest.js`, tests beside each,
 `docs/export-improvements-plan.md`, `docs/ui-decisions/`, `README.md`. Not touched:
 `public/results*.js`, `public/orders*.js`, `public/insights*.js`, `lib/sync.js`, `lib/derive.js`.
+
+## M4 — the observed demand in days, over 30 days with recency weighting (added 2026-12-17; notes.md §12–13) — done 2026-12-17, gate 745
+
+Size sm–md. Agents: sonnet for P4.1 (market-stats: a bounded data change), opus for P4.2 (the cap
+with the model as the floor, in the estimate), sonnet for P4.3 (page words, persistence, docs).
+Review gate: Fable reads the estimate diff and re-runs the 3,000-unit example before P4.3.
+
+Why: with the region book on, the book log covers the whole stats window, so the observed fills
+replace the 30-day history entirely, and a one-day spree of 3,000 units spread over hourly samples
+passes the per-pair cap. Rocky, 2026-12-17: a 50-a-day type with one 3,000 day recommended 2,649.
+
+Acceptance:
+- That type: the observed demand counts the 3,000 day as at most 3 × the next-biggest observed day,
+  and never above 3 × the history model's (capped) daily demand when the window holds fewer than two
+  other days with fills; with 50-a-day history the recommendation comes out near 5 days × ~55 × share.
+- The observed demand reads the last 30 days of the book log (`VOLUME_WINDOW_DAYS = 30`, the history
+  model's span), whatever the horizon, each day weighted by the history model's recency weight
+  (half-life 30 days); avg days idle, rivals and the events coverage keep max(days to clear, 3).
+- The quantity tooltip's "biggest observed fill" line becomes "biggest observed day 2026-12-15:
+  3,000 units, counted as 165", and the "demand N% observed" mark reads the 14-day coverage.
+- Runs saved before M4 still load and the backtest still scores them.
+
+### P4.1 `public/market-stats.js`, `test/market-stats.test.js`, `lib/api.js`, `test/sync-api.test.js` (sonnet)
+
+- `computeMarketStats` takes `volumeWindowDays` (default = `windowDays`) and reads the volume
+  figures (fills, vanished, stock trend, volume coverage) over that window, the events over
+  `windowDays` as today. The per-pair cap and `spikeCapMultiple` go (the cap moves to the estimate,
+  P4.2). New: `fillsByDay`: `[{date (UTC), units, coveredHours}]` for every UTC day the volume window
+  touches, from the covered pairs (a pair that straddles midnight splits its units by time).
+  `fillsPerDay` stays = Σ units ÷ covered days (uncapped now); `fillsPerDayUncapped` and `fillSpike` go.
+  Measure: `POST /api/market-stats` for a few hundred types at a 30-day volume window on this Mac's
+  data (region book off, so the in-play types only), and report the time; say if a cache is needed.
+- `POST /api/market-stats` takes `volumeWindowDays` (1–60) beside `windowDays`; `spikeCapMultiple`
+  goes. Tests for the split pair, the two windows, the coverage fractions per window.
+
+### P4.2 `public/estimate.js`, `test/estimate.test.js` (opus)
+
+- One cap, `capDays(days, floorUnits, K)`: among day volumes, the biggest counts at most
+  K × max(second-biggest, floorUnits, 1). History: `calcDemand` as today (floor 1). Observed:
+  `observed.fillsByDay` capped with `floorUnits = dailyDemandModel` (the capped history figure), then
+  `dailyDemandObserved = Σ counted ÷ Σ coveredHours × 24`; `fillSpike` → `{date, units, countedAs}`
+  formed here. Blend as today with `fV` = the volume window's fraction.
+- Report: `dailyDemandObservedUncapped` kept (now computed here); `fillSpike` keeps its name with
+  the new shape (date, units, countedAs; no from/to). Tests: Enduring Electronics (notes.md §13) end to end: sell-side
+  history days of 133, 61, 65, 96 and the 3,000 day (2 trades), observed days ≈ 40–150 with the 3,000
+  on 2026-12-15, full coverage → the observed day counts 3 × max(runner-up observed day, model day),
+  demand in the tens a day, recommended ≈ 5 × that × share, not thousands; the floor from the model when the window has one other day; `fillsByDay`
+  absent (older stats) → observed demand from `fillsPerDay` as today, uncapped, with a comment.
+
+### P4.3 page, persistence, backtest, docs (sonnet)
+
+- `public/export.js`: `VOLUME_WINDOW_DAYS = 30` sent as `volumeWindowDays`; the "biggest observed
+  fill" words become "biggest observed day"; `coverageWords` and the demand mark read the volume
+  window's coverage; the helps say 30 days. `lib/runs.js`: `fillSpike`'s new shape validated, the
+  old shape (from/to) still accepted. Backtest: nothing new (the uncapped line stands). Docs:
+  decision 21; README (the window sentence); the 2026-11-25 window ruling gains a line.

@@ -1403,6 +1403,120 @@ test('spike cap: observed fillsPerDayUncapped and fillSpike pass through; withou
 	assert.equal(baseReport(null).fillSpike, null);
 });
 
+// ---- the observed demand in days (plan 2026-12-10, M4): fillsByDay capped against the model's day, recency-weighted
+
+const { capDays } = estimate._internal;
+// the stats' fillsByDay, oldest first: { age: units } over ages from..to, every day fully covered unless `hours` says
+const fillsByDay = (units, fromAge = 1, toAge = 30, hours = {}) => {
+	const days = [];
+	for (let age = toAge; age >= fromAge; age--) days.push({ date: dateForAge(age), units: units[age] || 0, coveredHours: hours[age] === undefined ? 24 : hours[age] });
+	return days;
+};
+const w = age => recencyWeight(Math.max(1, age), defaultConfig.RECENCY_HALF_LIFE_DAYS);
+
+test('capDays: the biggest day counts at most K x max(runner-up, floor, 1); ties, one day without a floor and K off cut nothing', () => {
+	const K = defaultConfig.SPIKE_CAP_MULTIPLE;
+	assert.deepEqual(capDays([300, 250, 200, 75455], 0, K), { counted: [300, 250, 200, 900], cutIndex: 3, countedAs: 900 });
+	assert.deepEqual(capDays([0, 2000], 0, K), { counted: [0, 3], cutIndex: 1, countedAs: 3 }, 'the 1-unit floor');
+	assert.equal(capDays([3000], 55, K).countedAs, 165, 'one day: the floor is the baseline, 3 x 55');
+	assert.equal(capDays([3000, 40, 50], 55, K).countedAs, 165, 'the model day (55) beats the runner-up (50)');
+	assert.equal(capDays([3000, 900], 55, K).countedAs, 2700, 'the runner-up (900) beats the model day');
+	assert.deepEqual(capDays([5000, 100, 5000], 55, K), { counted: [5000, 100, 5000], cutIndex: -1, countedAs: null }, 'ties stand');
+	assert.equal(capDays([3000], 0, K).cutIndex, -1, 'one day and no floor: no baseline, no cap');
+	assert.equal(capDays([], 55, K).cutIndex, -1);
+	for (const off of [0, -1, NaN, Infinity]) assert.deepEqual(capDays([3000, 40], 55, off).counted, [3000, 40]);
+	const input = [3000, 40];
+	capDays(input, 55, K);
+	assert.deepEqual(input, [3000, 40], 'the input is not changed');
+});
+
+test('observed by day: Enduring Electronics (41269), a ~50-a-day type with one 3,000-unit day, recommends tens, not 2,649', () => {
+	// The Domain history of 2026-12-17 (notes.md §13), on the sell side only (no buy orders, so no day reads as a
+	// buy-order fill): 133 (really age 37, put at 29 to keep it in the window), 61, 65, 96 and 3,000 two days ago.
+	const days = onlyDays({ 29: 133, 20: 61, 12: 65, 6: 96, 2: 3000 });
+	// the book log over 30 days, every day fully covered: a handful of 40-150 days and the same 3,000 day
+	const observedUnits = { 27: 120, 22: 40, 17: 150, 11: 75, 7: 60, 4: 90, 2: 3000 };
+	const byDay = fillsByDay(observedUnits);
+	// the stats' plain mean (3,535 / 30 = 117.8) is ignored when the days are given; the events are not observed,
+	// so the rivals are the model's 1.125 (share 1 / 2.125)
+	const observed = withFractions(0, 1, { fillsPerDay: 3535 / 30, fillsByDay: byDay });
+	const report = spikeReport(days, {}, observed);
+
+	// history: the 3,000 day counts 3 x its runner-up 133 = 399; the model is then 29.0 a day (145.1 uncapped)
+	assert.equal(report.demandSpike.countedAs, 399);
+	const model = demandOf(onlyDays({ 29: 133, 20: 61, 12: 65, 6: 96, 2: 399 }));
+	approx(report.dailyDemandModel, round2Of(model), 0.006);
+	assert.equal(report.dailyDemandModel, 29);
+	// observed: the 3,000 day counts 3 x max(observed runner-up 150, model 29.0) = 450
+	assert.deepEqual(report.fillSpike, { date: dateForAge(2), units: 3000, countedAs: 450 });
+	// Σ w x counted / Σ w over ages 1..30 (every day 24 h) = 37.89 a day; 151.72 without the cap
+	const weighted = (units) => Object.entries(units).reduce((sum, [age, u]) => sum + w(Number(age)) * u, 0) / weightTotal;
+	const observedDemand = weighted({ ...observedUnits, 2: 450 });
+	approx(report.dailyDemandObserved, round2Of(observedDemand), 0.006);
+	assert.equal(report.dailyDemandObserved, 37.89, 'tens, not hundreds');
+	assert.equal(report.dailyDemandObservedUncapped, round2Of(weighted(observedUnits)));
+	assert.equal(report.dailyDemandObservedUncapped, 151.72);
+	// with fV = 1 the demand is the observed figure, and the recommendation is 5 days x demand x share:
+	// 37.89 x (1 / 2.125) x 5 = 89.15 => 89 units (against 2,649 from the 5-day window of the old observed figure)
+	assert.equal(report.dailyDemand, report.dailyDemandObserved);
+	assert.equal(report.horizonVolume, Math.floor(observedDemand * BASE_SHARE * 5));
+	assert.equal(report.horizonVolume, 89);
+	assert.equal(report.volume, 89);
+	assert.ok(report.volume < 1000);
+});
+
+test('observed by day: one observed day alone is cut against the model\'s day (3,000 with a model of 55 counts 165)', () => {
+	const observed = withFractions(0, 1, { fillsByDay: [{ date: dateForAge(2), units: 3000, coveredHours: 24 }] });
+	const report = spikeReport(flatHistory(1, 30, 10 * M, 55), {}, observed);
+	assert.equal(report.dailyDemandModel, 55);
+	assert.deepEqual(report.fillSpike, { date: dateForAge(2), units: 3000, countedAs: 165 });
+	assert.equal(report.dailyDemandObserved, 165); // one day: its weight cancels
+	assert.equal(report.dailyDemandObservedUncapped, 3000);
+	assert.equal(report.dailyDemand, 165);
+});
+
+test('observed by day: recency weighting cancels on a flat window and lowers a window whose fills are old', () => {
+	// two equal days, ages 1 and 29, equally covered: the plain mean
+	const flat = baseReport(withFractions(0, 1, { fillsByDay: fillsByDay({ 1: 30, 29: 30 }, 1, 29).filter(d => d.units > 0) }));
+	assert.equal(flat.dailyDemandObserved, 30);
+	assert.equal(flat.fillSpike, null, 'a tie cuts nothing');
+	// 30 covered days, 10 units on each of ages 21..30 and none since: the plain mean is 100 / 30 = 3.33, the
+	// weighted one Σ_{21..30} w x 10 / Σ_{1..30} w = 2.60
+	const units = {};
+	for (let age = 21; age <= 30; age++) units[age] = 10;
+	const old = baseReport(withFractions(0, 1, { fillsPerDay: 100 / 30, fillsByDay: fillsByDay(units) }));
+	assert.equal(old.dailyDemandObserved, 2.6);
+	assert.ok(old.dailyDemandObserved < round2Of(100 / 30));
+	assert.equal(old.dailyDemandObserved, old.dailyDemandObservedUncapped, 'nothing cut');
+});
+
+test('observed by day: a partly covered day counts at its own rate; no covered time is no observed demand', () => {
+	// 10 units in 12 covered hours is 20 a day, so beside a full day of 20 the demand is 20, whatever the weights
+	const partial = baseReport(withFractions(0, 1, { fillsByDay: [{ date: dateForAge(5), units: 10, coveredHours: 12 }, { date: dateForAge(1), units: 20, coveredHours: 24 }] }));
+	assert.equal(partial.dailyDemandObserved, 20);
+	const alone = baseReport(withFractions(0, 1, { fillsByDay: [{ date: dateForAge(5), units: 10, coveredHours: 12 }] }));
+	assert.equal(alone.dailyDemandObserved, 20);
+	// days with no covered time: nothing to divide by, so the model stands (fV is still reported)
+	const none = baseReport(withFractions(0, 1, { fillsByDay: [{ date: dateForAge(5), units: 10, coveredHours: 0 }] }));
+	assert.equal(none.dailyDemandObserved, null);
+	assert.equal(none.dailyDemandObservedUncapped, null);
+	assert.equal(none.dailyDemand, baseReport(null).dailyDemand);
+});
+
+test('observed by day: an absent or empty fillsByDay keeps the stats\' own figures; SPIKE_CAP_MULTIPLE 0 turns the day cap off', () => {
+	const fillSpike = { sample: '2026-05-31T10:00:00.000Z', fills: 900, countedAs: 90 };
+	for (const fills of [undefined, []]) {
+		const report = baseReport(observedOf({ fillsPerDay: 20, fillsPerDayUncapped: 31.456, fillSpike, fillsByDay: fills }));
+		assert.equal(report.dailyDemandObserved, 20);
+		assert.equal(report.dailyDemandObservedUncapped, 31.46);
+		assert.deepEqual(report.fillSpike, fillSpike);
+	}
+	const observed = withFractions(0, 1, { fillsByDay: [{ date: dateForAge(2), units: 3000, coveredHours: 24 }] });
+	const off = spikeReport(flatHistory(1, 30, 10 * M, 55), { SPIKE_CAP_MULTIPLE: 0 }, observed);
+	assert.equal(off.dailyDemandObserved, 3000);
+	assert.equal(off.fillSpike, null);
+});
+
 // ---- RIVAL_MODEL 'rate': each order's idle time read as its owner's re-price rate (plan 2026-12-10, M2)
 
 const RATE = { RIVAL_MODEL: 'rate' };

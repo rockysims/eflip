@@ -232,3 +232,55 @@ from master 2a777d4; goes to master by its own PR.
   "re-estimate check" header (how many reproduce the saved recommendation under 'decay'); whether
   real rows reproduce is unverified on this Mac (no saved runs here): read that line first on the
   live machine. The new metric lines sit after the existing seven (test indexes), not interleaved.
+
+## 12. Rocky's report (2026-12-17): a 3,000-unit day still recommends 2,649
+
+"one recent day with around 3000 sales and a history of much smaller, fairly regular sales before
+but only around 50 units per day, and yet the recommended amount to export is around 2649. Does the
+single day spike get kept in full because the other 4 days around it ... have 0 sales? Also, if
+configured for 5 days, does that mean only 5 days of history is considered?"
+
+Facts on 2026-12-17: PR #1 is open, master is still 2a777d4, so the live machine has NO cap yet.
+With the PR as it stands:
+
+- History side (30 days considered, half-life 30): the 3,000 day is compared with the next-biggest
+  of the 30 days (≈ 50), counted as 150. The 30-day model would read ≈ 55/day. Fine.
+- Observed side: the book log's fills over max(days to clear, 3) = 5 days. The 3,000 units sold
+  across one day of hourly samples, so no single sample PAIR dwarfs the next (each ≈ 125 units):
+  the per-pair cap does not bite. fillsPerDay ≈ 3,000 ÷ 5 + 50 ≈ 650. With the region book on the
+  log covers the whole window, fV ≈ 1, so the blend is ≈ 100 % observed and the 30-day model (and
+  its cap) is displaced. 650 × share ≈ 0.8 × 5 days ≈ 2,600. That is the 2,649.
+
+So: Q1, the history cap does not depend on the neighbouring days (it compares against the best
+other day in 30), but the observed fills do, and that side carried the day in full. Q2: the history
+model reads 30 days; the observed demand reads max(days to clear, 3) days, and with full coverage
+it replaces the model, so in effect yes, the demand was the last 5 days of fills (decision 4 of
+2026-11-25, which blends by covered share of that window). The fills cap per sample pair (P1.1b)
+was the wrong grain: a spree spans many pairs.
+
+Fix: M4 below. One rule on both sides, in days: a day counts at most K × the next-biggest day,
+the observed days read against the history model's day as the floor of the runner-up; and the
+observed DEMAND window becomes 14 days (events, i.e. avg days idle and rivals, keep max(days to
+clear, 3)), so a 5-day horizon no longer means 5 days of demand evidence.
+
+## 13. 30 days, not 14 (2026-12-17); the example grounded
+
+Rocky: "how about 30 days? why 14?" The 14 was caution about book-log retention, and the README's
+measured figure refutes it: the logs grow about 0.2 MB an hour, so the 45 % share of a 1 GB budget
+holds about three months. 30 it is, the same span as the history model's DAYS_CONSIDERED, and with
+the same recency weighting (half-life 30 days) on the observed days so a flat 30-day mean does not
+lag a change in demand. fV becomes covered days ÷ 30, so short coverage leans on the model by itself.
+A volume window of 30 days of hourly samples is ~720 samples a type per request: P4.1 measures the
+cost of /api/market-stats on a full table and says if it needs a cache.
+
+Enduring Electronics (41269), Domain history fetched 2026-12-17: 2026-12-15 sold 3,000 units in
+2 trades at 99,860 ISK; the runner-up of the last 30 days is 157 (a buy-order-fill day at 1,501)
+and the sell-side days (17,890–100,000 ISK) are 133, 61, 65 and 96 units; median day 42. PR #1
+merged and live 2026-12-17: the history side now counts the day as 3 × the sell-side runner-up
+(≈ 400), and the observed side (3,000 inside the 5-day window, full coverage) still carries it:
+the case M4 fixes. Test fixture for P4.2.
+
+Smoke test 2026-12-17 (scratchpad copy of this Mac's data, region book off, port 5003): run finished,
+7,765 reports, 638 rows; three rendered rows named a cut observed day, the help names 30 days, console
+errors only the page's cache-miss 404s. A split day reads fractional units (3.634), so the tooltip rounds
+them. P4.1's timing: 358 logs at a 30-day window compute in ~14 ms, so no cache.

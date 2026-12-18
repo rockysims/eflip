@@ -648,7 +648,9 @@ Fixtures are small hand-written order/history arrays.
     capped blend; `dailyDemandModelUncapped` and `dailyDemandObservedUncapped`
     (null without observation) are its two parts without the cap; `demandSpike`
     is null or `{date, volume, highVolume, orderCount, countedAs}` (the history
-    day cut) and `fillSpike` null or `{from, to, units, countedAs}` (the pair).
+    day cut) and `fillSpike` null or `{from, to, units, countedAs}` (the pair;
+    decision 21 replaces the per-pair cap with a per-day one, `{date, units,
+    countedAs}`).
     **The words**: no new mark on any cell. The tooltips of quantity, daily
     profit and days to clear end with, when a day was cut, "; biggest day
     2026-11-18: 75,455 units in 12 trades, counted as 900 (3× the next-biggest
@@ -729,6 +731,52 @@ Fixtures are small hand-written order/history arrays.
     (exactly, and within one unit), naming up to three that do not: the context
     saves no clock, `COST_LIMIT` or `isAlwaysShow`, so a mismatch there is read
     before the comparison is.
+
+21. **The observed demand by day, over 30 days** (2026-12-17;
+    planning/2026-12-10-demand-spikes-and-idle-days, M4). Rocky's report, in his
+    words: "one recent day with around 3000 sales and a history of much smaller,
+    fairly regular sales before but only around 50 units per day ... and yet the
+    recommended amount to export is around 2649", and "if configured for 5 days,
+    does that mean only 5 days of history is considered?". **Why decision 19's
+    book-log cap failed** (notes.md §12): it cut the biggest sample pair against
+    the next-biggest pair, but 3,000 units sold over one day of hourly samples is
+    24 pairs of about 125 units each, so no pair stood out; and the observed
+    window was max(days to clear, 3) = 5 days, which the book log (region book on)
+    covers fully, so the observed fills replaced the 30-day history model, and its
+    cap, entirely: (3,000 ÷ 5 + 50) × share × 5 days = 2,649. **The rule**:
+    `POST /api/market-stats` returns `fillsByDay`, the units sold and the covered
+    hours of each UTC day of the volume window (a sample pair across midnight
+    splits its units by time); the estimate caps the biggest observed day at
+    `SPIKE_CAP_MULTIPLE` (3) × max(the runner-up day, the history model's own
+    capped daily demand, 1), so the model's day is the floor and a window with
+    only one other busy day cannot let the spike through; the days are weighted by
+    the history's recency weight (half-life 30 days) and the observed daily demand
+    is Σ (weight × counted units) ÷ Σ (weight × covered hours ÷ 24); the blend is as before
+    with fV = the volume window's covered fraction. **Two windows**: the observed
+    demand reads `VOLUME_WINDOW_DAYS = 30` (`public/export.js`, sent as
+    `volumeWindowDays`) whatever the horizon, the history model's own span; avg
+    days idle, rivals and their coverage keep max(days to clear, 3)
+    (`windowDays`). **Why 30, not 14**: 14 was caution about the book logs'
+    retention; the logs grow about 0.2 MB an hour, so the 45 % share of a 1 GB
+    budget holds about three months. **The fields**: `fillSpike` is null or
+    `{date, units, countedAs}` (the observed day cut); `dailyDemandObservedUncapped`
+    stays (now formed in the estimate); `fillsPerDayUncapped`, the stats'
+    `fillSpike` and `spikeCapMultiple` are gone from the stats answer and request.
+    **The words**: the tooltips of quantity, daily profit and days to clear say,
+    when it was cut, "; biggest observed day 2026-12-15: 3,000 units, counted as
+    450"; the spike help says the observed demand is the book log's fills over the
+    last 30 days, recency-weighted like the history, its biggest day counted at
+    most 3× the next-biggest or the model's own day, whichever is larger; "demand
+    N% observed" now reads the 30-day fraction. **The API**: `POST
+    /api/market-stats` takes `volumeWindowDays` (1-60) beside `windowDays`. **Older
+    runs**: a saved `fillSpike` of the old shape `{from, to, units, countedAs}`
+    (runs saved 2026-12-11 to 17) still loads and is kept as it came
+    (`lib/runs.js`); older stats answers without `fillsByDay` take the old
+    uncapped path. **Enduring Electronics** (type 41269; 3,000 units in 2 trades on
+    2026-12-15, runner-up 157, sell-side days 133, 61, 65, 96, median day 42): the
+    3,000 day counts 450 (3 × the observed runner-up day of 150, which beat the
+    model's 29), observed demand 37.89 a day against 151.72 uncapped, and 89 units
+    recommended, where the 5-day plain mean gave 2,649.
 
 ## Gates
 

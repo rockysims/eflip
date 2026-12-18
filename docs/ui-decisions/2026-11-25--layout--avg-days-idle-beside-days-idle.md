@@ -6,3 +6,4 @@
 - Why: "keep 'days idle' and add 'avg days idle' column" and "the main reasons for switching to 'avg days idle' are more accurate data and removing the annoyance that best pick items fluctuate more than necessary" (owner's words).
 - Pattern: none
 - Status: ruling
+- Update 2026-12-17: the demand's observed window is 30 days since 2026-12-17 (decision 21 of docs/export-improvements-plan.md); avg days idle keeps max(days to clear, 3). This ruling is unchanged.

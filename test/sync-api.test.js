@@ -377,7 +377,7 @@ test('POST /api/market-stats answers each type from its book log, null for one w
 	assert.equal(res.json.types[36], null, 'no book log for this type');
 
 	const stats = res.json.types[35];
-	assert.deepEqual(Object.keys(stats), ['coverage', 'repriceEvents', 'avgDaysIdle', 'censored', 'undercutsPerDay', 'fillsPerDay', 'fillsPerDayUncapped', 'vanishedUnitsPerDay', 'fillSpike', 'stockTrendPerDay']);
+	assert.deepEqual(Object.keys(stats), ['coverage', 'repriceEvents', 'avgDaysIdle', 'censored', 'undercutsPerDay', 'fillsPerDay', 'fillsByDay', 'vanishedUnitsPerDay', 'stockTrendPerDay']);
 	assert.equal(stats.coverage.samples, 3);
 	assert.equal(stats.coverage.to, HOUR_AT(11));
 	assert.equal(stats.coverage.events.gapHours, 12, 'ordersPerDay 1: half a day');
@@ -404,15 +404,20 @@ test('POST /api/market-stats answers each type from its book log, null for one w
 	assert.deepEqual(ctx.log.lines, []);
 });
 
-test('POST /api/market-stats takes an optional spikeCapMultiple (0 turns the cap off) and refuses a non-number', async (t) => {
+test('POST /api/market-stats takes an optional volumeWindowDays (1-60), refuses a bad one, and ignores spikeCapMultiple', async (t) => {
 	const ctx = await startApp(t);
 	writeBookLogs(ctx, [35]);
-	const off = await ctx.post('/api/market-stats', statsBody({ spikeCapMultiple: 0 }));
-	assert.equal(off.status, 200, off.text);
-	assert.equal(off.json.types[35].fillsPerDay, off.json.types[35].fillsPerDayUncapped);
-	assert.equal(off.json.types[35].fillSpike, null);
-	assert.equal((await ctx.post('/api/market-stats', statsBody({ spikeCapMultiple: 3 }))).status, 200);
-	for (const bad of ['3', null, true]) assert.equal((await ctx.post('/api/market-stats', statsBody({ spikeCapMultiple: bad }))).status, 400, String(bad));
+	const plain = await ctx.post('/api/market-stats', statsBody());
+	assert.equal(plain.json.types[35].coverage.volume.windowDays, 1, 'absent: the events window');
+	const wide = await ctx.post('/api/market-stats', statsBody({ volumeWindowDays: 30 }));
+	assert.equal(wide.status, 200, wide.text);
+	assert.equal(wide.json.types[35].coverage.volume.windowDays, 30);
+	assert.equal(wide.json.types[35].coverage.events.windowDays, 1);
+	assert.ok(Array.isArray(wide.json.types[35].fillsByDay));
+	for (const bad of ['30', null, true, 0, 0.5, 61, NaN]) assert.equal((await ctx.post('/api/market-stats', statsBody({ volumeWindowDays: bad }))).status, 400, String(bad));
+	const ignored = await ctx.post('/api/market-stats', statsBody({ spikeCapMultiple: 'x' }));
+	assert.equal(ignored.status, 200);
+	assert.deepEqual(ignored.json, plain.json);
 });
 
 test('POST /api/market-stats: a type with a bad pace or id answers null without failing the batch; a log that cannot be read warns once', async (t) => {

@@ -677,9 +677,11 @@ test('predictions: the spike cap\'s cut day and pair and the uncapped demands ro
 	const body = await makeBodyWithTable();
 	const spiked = structuredClone(body);
 	const demandSpike = { date: '2026-11-18', volume: 75455, highVolume: 80000, orderCount: 12, countedAs: 900 };
-	const fillSpike = { from: '2026-11-19T14:00:00.000Z', to: '2026-11-19T15:00:00.000Z', units: 300, countedAs: 15 };
+	const fillSpike = { date: '2026-12-15', units: 3000, countedAs: 450 };
+	const oldFillSpike = { from: '2026-11-19T14:00:00.000Z', to: '2026-11-19T15:00:00.000Z', units: 300, countedAs: 15 };
 	spiked.predictions[0].demandSpike = demandSpike;
 	spiked.predictions[0].fillSpike = fillSpike;
+	spiked.predictions[1].fillSpike = oldFillSpike;
 	spiked.predictions[1].demandSpike = { ...demandSpike, orderCount: null };
 	spiked.predictions[0].recommendation.dailyDemandModelUncapped = 4000.5;
 	spiked.predictions[0].recommendation.dailyDemandObservedUncapped = null;
@@ -690,7 +692,8 @@ test('predictions: the spike cap\'s cut day and pair and the uncapped demands ro
 	assert.deepEqual(run.predictions[0].demandSpike, demandSpike);
 	assert.deepEqual(run.predictions[0].fillSpike, fillSpike);
 	assert.equal(run.predictions[1].demandSpike.orderCount, null);
-	assert.equal(run.predictions[1].fillSpike, null);
+	assert.deepEqual(run.predictions[1].fillSpike, oldFillSpike, 'the older {from, to} shape is kept as it came');
+	assert.equal(run.predictions[2].fillSpike, null);
 	assert.equal(run.predictions[0].recommendation.dailyDemandModelUncapped, 4000.5);
 	assert.equal(run.predictions[0].recommendation.dailyDemandObservedUncapped, null);
 	assert.equal(run.rows[0].dailyDemandModelUncapped, 4000.5);
@@ -899,6 +902,9 @@ const bodyCases = [
 	['a prediction demandSpike with an extra key', b => { b.predictions[0].demandSpike = { date: '2026-11-18', volume: 1, highVolume: 1, orderCount: 1, countedAs: 1, more: 1 }; }, /predictions\[0\]\.demandSpike must have exactly the keys/],
 	['a prediction demandSpike with a date that is not a day', b => { b.predictions[0].demandSpike = { date: '11-18', volume: 1, highVolume: 1, orderCount: null, countedAs: 1 }; }, /predictions\[0\]\.demandSpike\.date/],
 	['a prediction demandSpike with a volume as text', b => { b.predictions[0].demandSpike = { date: '2026-11-18', volume: '1', highVolume: 1, orderCount: null, countedAs: 1 }; }, /predictions\[0\]\.demandSpike\.volume/],
+	['a prediction fillSpike with a date that is not a day', b => { b.predictions[0].fillSpike = { date: '12-15', units: 3000, countedAs: 450 }; }, /predictions\[0\]\.fillSpike\.date/],
+	['a prediction fillSpike with countedAs as text', b => { b.predictions[0].fillSpike = { date: '2026-12-15', units: 3000, countedAs: '450' }; }, /predictions\[0\]\.fillSpike\.countedAs/],
+	['a prediction fillSpike with an extra key', b => { b.predictions[0].fillSpike = { date: '2026-12-15', units: 3000, countedAs: 450, more: 1 }; }, /predictions\[0\]\.fillSpike must have exactly the keys/],
 	['a prediction fillSpike with a time that is not a stamp', b => { b.predictions[0].fillSpike = { from: 'noon', to: '2026-11-19T15:00:00.000Z', units: 300, countedAs: 15 }; }, /predictions\[0\]\.fillSpike\.from/],
 	['a prediction fillSpike with units not finite', b => { b.predictions[0].fillSpike = { from: '2026-11-19T14:00:00.000Z', to: '2026-11-19T15:00:00.000Z', units: null, countedAs: 15 }; }, /predictions\[0\]\.fillSpike\.units/],
 	['a prediction recommendation dailyDemandModelUncapped as text', b => { b.predictions[0].recommendation.dailyDemandModelUncapped = '5'; }, /predictions\[0\]\.recommendation\.dailyDemandModelUncapped/],

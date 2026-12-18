@@ -81,9 +81,12 @@ const isAbort = (e) => !!e && e.name === 'AbortError';
 
 //--- observed figures
 
-// The window the observed figures cover: max(days to clear, 3) days, and no more than the 60 the route takes.
+// The window the observed events (rivals, avg days idle) cover: max(days to clear, 3) days, and no more than the 60 the route takes.
 const STATS_MIN_WINDOW_DAYS = 3;
 const STATS_MAX_WINDOW_DAYS = 60;
+// The window the observed demand (the book log's fills by day) covers, whatever the horizon: the history model's
+// own span (DAYS_CONSIDERED), so the two read the same 30 days; the book logs keep about three months. Events keep statsWindowDays.
+const VOLUME_WINDOW_DAYS = 30;
 const STATS_FLUSH_MS = 250;
 const STATS_MAX_BATCH = 500; // types a call to /api/market-stats takes
 const statsWindowDays = (daysToComplete) => Math.min(STATS_MAX_WINDOW_DAYS, Math.max(daysToComplete, STATS_MIN_WINDOW_DAYS));
@@ -168,8 +171,7 @@ const createStatsFetcher = ({ regionId, stationId, windowDays, signal = null, lo
 	path: '/api/market-stats',
 	what: 'market stats',
 	offNote: 'observed figures off for this run',
-	// spikeCapMultiple: the estimate's default, which is the figure the run's estimate uses (the page has no other config)
-	bodyOf: (entries) => ({ regionId, stationId, windowDays, spikeCapMultiple: estimate.defaultConfig.SPIKE_CAP_MULTIPLE, types: entries.map(({ typeId, extra }) => ({ typeId, ordersPerDay: extra })) }),
+	bodyOf: (entries) => ({ regionId, stationId, windowDays, volumeWindowDays: VOLUME_WINDOW_DAYS, types: entries.map(({ typeId, extra }) => ({ typeId, ordersPerDay: extra })) }),
 	signal,
 	log
 });
@@ -922,14 +924,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 	};
 	// The spike cap's words (M1, decision 19), appended to the tooltips of the quantity, the daily profit and the days
 	// to clear: the history day the cap cut ("biggest day 2026-11-18: 75,455 units in 12 trades, counted as 900 (3× the
-	// next-biggest day)") and the book-log sample pair it cut ("biggest observed fill 300 units (11-19 14:00-15:00 UTC),
-	// counted as 15"). '' when nothing was cut; no new mark on the cell (docs/ui-decisions).
-	const utcMinute = (iso) => iso.slice(5, 16).replace('T', ' ');
-	const spanWords = (from, to) => {
-		const a = utcMinute(from);
-		const b = utcMinute(to);
-		return a.slice(0, 5) === b.slice(0, 5) ? `${a}–${b.slice(6)} UTC` : `${a} – ${b} UTC`;
-	};
+	// next-biggest day)") and the observed day it cut ("biggest observed day 2026-12-15: 3,000 units, counted as 450"). '' when nothing was cut; no new mark on the cell (docs/ui-decisions).
 	const spikeWords = (r) => {
 		const rep = r.report;
 		const parts = [];
@@ -939,10 +934,10 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 			parts.push(`biggest day ${day.date}: ${nf.format(day.volume)} units${trades}, counted as ${nf.format(day.countedAs)} (${cfg.SPIKE_CAP_MULTIPLE}\u00d7 the next-biggest day)`);
 		}
 		const fill = rep.fillSpike;
-		if (fill) parts.push(`biggest observed fill ${nf.format(fill.units)} units (${spanWords(fill.from, fill.to)}), counted as ${nf.format(fill.countedAs)}`);
+		if (fill && typeof fill.date === 'string') parts.push(`biggest observed day ${fill.date}: ${nf.format(Math.round(fill.units))} units, counted as ${nf.format(fill.countedAs)}`);
 		return parts.length === 0 ? '' : `; ${parts.join('; ')}`;
 	};
-	const SPIKE_HELP = `Demand counts a type's biggest day at most ${cfg.SPIKE_CAP_MULTIPLE}\u00d7 its next-biggest (and the biggest observed fill likewise): one big day is not demand; the tooltip names a day that was cut`;
+	const SPIKE_HELP = `Demand counts a type's biggest day at most ${cfg.SPIKE_CAP_MULTIPLE}\u00d7 its next-biggest: one big day is not demand; the tooltip names a day that was cut. The observed demand is the book log's fills over the last ${VOLUME_WINDOW_DAYS} days, recency-weighted like the history, with its biggest day counted at most ${cfg.SPIKE_CAP_MULTIPLE}\u00d7 the next-biggest or the model's own day, whichever is larger`;
 	// What bound the recommended quantity (the factor-1 report `base`): the demand cap and the limit that cut it.
 	const recommendedClause = (base, minRoi) => {
 		const head = `Demand cap ${nf.format(base.horizonVolume)} (${base.dailyDemand}/day × share ${base.share} × ${runDaysToComplete} days)`;
