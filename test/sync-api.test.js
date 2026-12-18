@@ -12,6 +12,7 @@ const {
 } = require('../test-support/esi-fake');
 const { makeFakeTimers, timerFunctions } = require('../test-support/fake-timers');
 const soldFixture = require('../test-support/sold-before-fixture');
+const stockFixture = require('../test-support/stock-fixture');
 
 // The /api/sync, /api/ledger, /api/snapshots and /api/market routes, against a fake ESI. The token
 // manager is swapped for a stub through app.locals, so no SSO call is involved.
@@ -88,7 +89,7 @@ const fillIvan = (fake) => fake.character(IVAN, {
 
 test('without SSO credentials the data routes answer 503, and the guards still apply', async (t) => {
 	const off = await startApp(t, { configured: false, characters: [] });
-	for (const [method, p] of [['GET', '/api/sync'], ['POST', '/api/sync'], ['GET', '/api/ledger'], ['GET', '/api/snapshots'], ['GET', '/api/market?typeIds=34'], ['GET', '/api/watch'], ['POST', '/api/watch'], ['GET', '/api/order-log'], ['POST', '/api/market-stats'], ['POST', '/api/sold-before'], ['GET', '/api/fee-rates?stationId=60008494']]) {
+	for (const [method, p] of [['GET', '/api/sync'], ['POST', '/api/sync'], ['GET', '/api/ledger'], ['GET', '/api/snapshots'], ['GET', '/api/market?typeIds=34'], ['GET', '/api/watch'], ['POST', '/api/watch'], ['GET', '/api/order-log'], ['POST', '/api/market-stats'], ['POST', '/api/sold-before'], ['GET', '/api/fee-rates?stationId=60008494'], ['GET', '/api/stock?stationId=60008494&sourceStationId=60003760']]) {
 		const res = await request(off.port, method, p, method === 'POST' ? { body: {} } : {});
 		assert.equal(res.status, 503, `${method} ${p}`);
 		assert.deepEqual(res.json, { error: 'not configured' });
@@ -881,4 +882,67 @@ test('GET /api/config passes on a storage setting that does not parse, so the pa
 	const unparsed = (await shares.get('/api/config')).json.storage;
 	assert.equal(unparsed.budget, null, 'shares that do not parse: no budget either');
 	assert.match(unparsed.error, /storage shares: regionPages:40%/);
+});
+
+// ---- GET /api/stock: what the linked characters hold at the destination and have on its way there
+
+// The stock fixture's two characters' snapshots, contracts and contract items (test-support/stock-fixture.js) on disk, as a sync would leave them.
+const writeStockLedgers = (ctx) => {
+	const ledger = createLedger({ dataDir: ctx.dataDir });
+	const inputs = stockFixture.buildInputs();
+	for (const id of [IVAN, GRANT]) {
+		ledger.writeSnapshot(id, inputs.snapshots[id]);
+		ledger.mergeInto(id, 'contracts', inputs.contracts[id]);
+		for (const [contractId, items] of Object.entries(inputs.contractItems[id])) ledger.writeContractItems(id, contractId, items);
+	}
+	ledger.mergeTypes(Object.values(inputs.types));
+	return ledger;
+};
+const stockUrl = (stationId = stockFixture.AMARR, sourceStationId = stockFixture.JITA) => `/api/stock?stationId=${stationId}&sourceStationId=${sourceStationId}`;
+
+test('GET /api/stock answers the contract shape from the seeded ledgers, with each character\'s syncedAt and status from the sync state, and calls no ESI', async (t) => {
+	const ctx = await startApp(t, { characters: [IVAN, GRANT] });
+	writeStockLedgers(ctx);
+	// a sync of Ivan alone leaves a syncedAt for him; Grant has never synced, so his is null
+	fs.mkdirSync(path.join(ctx.dataDir, 'esi-cache', String(IVAN)), { recursive: true });
+	fs.writeFileSync(path.join(ctx.dataDir, 'esi-cache', String(IVAN), '_sync.json'), JSON.stringify({ syncedAt: '2026-12-17T14:05:00.000Z', status: 'ok' }));
+	const res = await ctx.get(stockUrl());
+	assert.equal(res.status, 200, res.text);
+	assert.deepEqual(Object.keys(res.json), ['stationId', 'sourceStationId', 'characters', 'stocked', 'inTransit']);
+	assert.deepEqual([res.json.stationId, res.json.sourceStationId], [stockFixture.AMARR, stockFixture.JITA]);
+	assert.deepEqual(res.json.characters, [
+		{ characterId: IVAN, characterName: 'Ivan Tester', syncedAt: '2026-12-17T14:05:00.000Z', status: 'ok' },
+		{ characterId: GRANT, characterName: 'Grant Tester', syncedAt: null, status: null }
+	]);
+	assert.deepEqual(res.json.stocked, stockFixture.EXPECTED.stocked);
+	assert.deepEqual(res.json.inTransit, stockFixture.EXPECTED.inTransit);
+	assert.ok(!res.text.includes('secret-refresh'), 'no token in the answer');
+	assert.equal(ctx.fake.calls.length, 0, 'nothing reaches ESI');
+	assert.deepEqual(ctx.log.lines, []);
+});
+
+test('GET /api/stock answers 400 for a missing or malformed station id, and empty arrays with no character linked', async (t) => {
+	const ctx = await startApp(t, { characters: [] });
+	for (const url of ['/api/stock', '/api/stock?stationId=60008494', '/api/stock?sourceStationId=60003760', stockUrl(0, 60003760), stockUrl(60008494, 0), stockUrl('abc', 60003760), stockUrl(60008494, '-5'), stockUrl('6e7', 60003760), stockUrl('60008494,1', 60003760), stockUrl('1234567890123456', 60003760)]) {
+		const res = await ctx.get(url);
+		assert.equal(res.status, 400, url);
+		assert.deepEqual(res.json, { error: 'bad request' }, url);
+	}
+	const none = await ctx.get(stockUrl());
+	assert.equal(none.status, 200, none.text);
+	assert.deepEqual(none.json, { stationId: stockFixture.AMARR, sourceStationId: stockFixture.JITA, characters: [], stocked: [], inTransit: [] });
+});
+
+test('GET /api/stock keeps the answer for a minute per pair of stations', async (t) => {
+	const ctx = await startApp(t, { characters: [IVAN, GRANT] });
+	const ledger = writeStockLedgers(ctx);
+	const heldOf = (res, typeId) => res.json.stocked.find(entry => entry.typeId === typeId).held;
+	assert.equal(heldOf(await ctx.get(stockUrl()), 35), 10);
+	const snapshot = ledger.latestSnapshot(GRANT);
+	ledger.writeSnapshot(GRANT, { ...snapshot, syncedAt: '2026-12-17T15:05:00.000Z', assets: snapshot.assets.map(row => row.item_id === 602 ? { ...row, quantity: 25 } : row) });
+	ctx.clock.advance(30 * 1000);
+	assert.equal(heldOf(await ctx.get(stockUrl()), 35), 10, 'within the minute: the kept answer');
+	assert.equal((await ctx.get(stockUrl(stockFixture.AMARR, stockFixture.OTHER))).json.sourceStationId, stockFixture.OTHER, 'another pair is its own answer');
+	ctx.clock.advance(31 * 1000);
+	assert.equal(heldOf(await ctx.get(stockUrl()), 35), 25, 'a minute on: read again');
 });

@@ -778,6 +778,37 @@ Fixtures are small hand-written order/history arrays.
     model's 29), observed demand 37.89 a day against 151.72 uncapped, and 89 units
     recommended, where the 5-day plain mean gave 2,649.
 
+22. **Stocked items from the linked characters, and what is in transit** (2026-12-17;
+    planning/2026-12-17-stocked-items-refresh; UI decision
+    2026-12-17--copy--stocked-items-are-read-from-the-linked-characters). Rocky's words: "add a
+    refresh button to 'stocked items' that looks at linked characters to get the list ... stocked
+    items to either include items in transit or ... add 'items in transit' textarea ... Keeping
+    track of what's in stock and what's in transit is proving to be a significant enough amount of
+    work that I'd like to automate it." **No new ESI route**: every hourly sync already stores each
+    character's assets and open orders as a snapshot and every courier and item-exchange contract
+    with its items (`lib/sync.js` `marketTypes` already tells listed, in transit and held apart,
+    pool-wide). **The reader** (`lib/stock.js`, `GET /api/stock?stationId=&sourceStationId=`, no
+    ESI call, cached a minute): *stocked* at the destination is a linked character's open sell
+    orders there (`volume_remain`) plus the packaged stacks in the station hangar (`assets` rows
+    with `location_type 'station'`, `location_flag 'Hangar'`, `is_singleton false`; an assembled
+    ship, a fitted module or a container's contents are not counted); *in transit* is the items of
+    a courier from the start station to the destination whose status is `outstanding` or
+    `in_progress`, of an `outstanding` item exchange whose issuer and assignee are both linked
+    (escrow, in nobody's assets), and the packaged stacks in a linked character's hangar at the
+    start station (bought, not yet handed over or wrapped). A contract seen from two linked
+    ledgers counts once; a finished, deleted or expired contract and a hand-off to an unlinked
+    character are nothing (the warning of docs/trade-results-plan.md decision 22 already covers the last). Names come from
+    `ledger/types.json`, else the page names the type itself. **The page**: a Refresh button
+    beside the list syncs the linked characters first (`POST /api/sync {market: false, force:
+    true}`; the routes honour their Expires, so a repeat click costs no call), then rewrites the
+    generated block of the one textarea; the shape of the text, the marker lines and the words are
+    the UI decision's. **The units do not feed the estimate** (question 3's default): the names
+    grey and strike the rows as before, the row tooltip and the list line show the units, and the
+    saved run's predictions carry `stocked: {listed, held, inTransit}` (null for a type not in the
+    answer) so a backtest can read them later. **Why one list**: the estimate treats stocked and
+    in-transit alike (never re-buy), so a second textarea would only split what the trailing
+    comment already tells apart.
+
 ## Gates
 
 - `node --test test/estimate.test.js` passes (Node 22+ treats the argument as a glob, so a bare directory does not work).

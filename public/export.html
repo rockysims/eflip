@@ -241,8 +241,8 @@
 			font: inherit;
 			font-size: 12px;
 		}
-		#alwaysShowNote {
-			margin-top: 2px;
+		#alwaysShowBar {
+			margin: 2px 0;
 		}
 	</style>
 	<script src="util.js"></script>
@@ -271,8 +271,8 @@
 	<div id="progress" class="dim">idle</div>
 	<details id="alwaysShowDetails">
 		<summary class="dim">stocked items</summary>
-		<textarea id="alwaysShowText" spellcheck="false" placeholder="One item name per line, exactly as shown in game, e.g.&#10;Griffin&#10;Small Pulse Laser Battery&#10;// lines starting with // are ignored&#10;&#10;Stocked items always get a report and are never hidden by the filters, the min/max ranges or the search box."></textarea>
-		<div id="alwaysShowNote" class="dim"></div>
+		<div id="alwaysShowBar"><button id="refreshStocked" title="reads the linked characters' synced orders, hangars and contracts: what is listed or held at the destination is stocked, what is in a courier or an item exchange on the way, or still in a hangar at the start station, is in transit. Syncs the characters first. Lines above the marker are yours and stay">Refresh</button> <span id="alwaysShowNote" class="dim"></span></div>
+		<textarea id="alwaysShowText" spellcheck="false" placeholder="One item name per line, exactly as shown in game, e.g.&#10;Griffin&#10;Small Pulse Laser Battery&#10;// lines starting with // are ignored, and so is a trailing // comment (Refresh fills the list from the linked characters under a marker line)&#10;&#10;Stocked items always get a report and are never hidden by the filters, the min/max ranges or the search box."></textarea>
 	</details>
 	<div id="reportHeader"></div>
 	<div id="totals"><span id="sums"></span></div>

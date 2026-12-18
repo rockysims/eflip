@@ -263,7 +263,7 @@ test('buildRun: predictions for every row of the table from its factor-1 report,
 	assert.deepEqual(run.rows.map(r => r.typeId), [35], 'the orders are the copied rows only');
 	assert.deepEqual(Object.keys(run.context), ['35'], 'no market context for a row that was not copied');
 	assert.deepEqual(exportPersist.PREDICTION_EXTRA_FIELDS, ['roi', 'activeDaysFraction', 'rivals', 'share', 'listRoi', 'relistCostPerItemMil', 'expectedRelists', 'dailyProfitAtListingMil', 'listPriceMil', 'recentTradeCapMil', 'recentTradeCapMaxMil', 'observedFractionVolume']);
-	assert.deepEqual(Object.keys(run.predictions[0]), ['typeId', 'name', 'isAlwaysShow', 'filteredReason', 'recommended', 'recommendation', ...exportPersist.PREDICTION_EXTRA_FIELDS, 'demandSpike', 'fillSpike']);
+	assert.deepEqual(Object.keys(run.predictions[0]), ['typeId', 'name', 'isAlwaysShow', 'filteredReason', 'recommended', 'recommendation', ...exportPersist.PREDICTION_EXTRA_FIELDS, 'demandSpike', 'fillSpike', 'stocked']);
 	for (const key of exportPersist.PREDICTION_FIELDS) assert.equal(key in run.predictions[0], false, `${key} is the recommendation's, not repeated beside it`);
 
 	// the copied row: its prediction is the factor-1 base's, not the factor-0.7 report's the order was priced from
@@ -272,7 +272,7 @@ test('buildRun: predictions for every row of the table from its factor-1 report,
 		recommendation: { volume: 55, floored: false, stopReason: 'roi', horizonVolume: 80, costPerItemMil: 2.5, revenuePerItemMil: 3.5, sellPriceMil: 3.9, profitPerItemMil: 1, dailyProfitMil: 9, daysToClear: 7.5, dailyDemand: 4, competingVolume: 1, dailyDemandModelUncapped: null, dailyDemandObservedUncapped: null },
 		roi: 1.4, activeDaysFraction: 0.62, rivals: 1.9, share: 0.345, listRoi: 1.6, relistCostPerItemMil: 0.12, expectedRelists: 9.5,
 		dailyProfitAtListingMil: 11, listPriceMil: 4.4, recentTradeCapMil: 3.8, recentTradeCapMaxMil: 4.1,
-		observedFractionVolume: null, demandSpike: null, fillSpike: null,
+		observedFractionVolume: null, demandSpike: null, fillSpike: null, stocked: null,
 	});
 	// the listing-price figures are the base's, like the rest: the factor-0.7 report's (2.1, 20) is the order's, not the prediction
 	assert.equal(run.rows[0].roi, undefined, 'the order rows are as they were');
@@ -583,7 +583,7 @@ test('predictions: the page\'s run keeps every row of the table, copied or not, 
 		recommendation: { volume: 1, floored: true, stopReason: 'horizon', horizonVolume: 12, costPerItemMil: 1.1, revenuePerItemMil: 1.9, sellPriceMil: 2.1, profitPerItemMil: 0.8, dailyProfitMil: 4, daysToClear: 3, dailyDemand: 5, competingVolume: 1, dailyDemandModelUncapped: null, dailyDemandObservedUncapped: null },
 		roi: 0.7, activeDaysFraction: 0.9, rivals: 0.4, share: 0.714, listRoi: 1.9, relistCostPerItemMil: 0.05, expectedRelists: 2,
 		dailyProfitAtListingMil: 5, listPriceMil: 2.3, recentTradeCapMil: 2.2, recentTradeCapMaxMil: 2.5,
-		observedFractionVolume: null, demandSpike: null, fillSpike: null,
+		observedFractionVolume: null, demandSpike: null, fillSpike: null, stocked: null,
 	});
 	assert.equal(saved.predictions[4].isAlwaysShow, true);
 	assert.deepEqual(Object.keys(saved.context).sort(), ['34', '35'], 'context stays keyed by the copied rows');
@@ -633,7 +633,7 @@ test('predictions: a prediction from before the relist figures (P5.1 page) saves
 	assert.equal((await app.post('/api/runs', older)).status, 201);
 	const saved = app.read(body.id).predictions;
 	assert.deepEqual(saved.map(p => [p.relistCostPerItemMil, p.expectedRelists]), saved.map(() => [null, null]));
-	assert.deepEqual(Object.keys(saved[0]), ['typeId', 'name', 'isAlwaysShow', 'filteredReason', 'recommended', 'recommendation', ...exportPersist.PREDICTION_EXTRA_FIELDS, 'demandSpike', 'fillSpike']);
+	assert.deepEqual(Object.keys(saved[0]), ['typeId', 'name', 'isAlwaysShow', 'filteredReason', 'recommended', 'recommendation', ...exportPersist.PREDICTION_EXTRA_FIELDS, 'demandSpike', 'fillSpike', 'stocked']);
 	assert.equal(saved[2].share, body.predictions[2].share, 'the figures it did send are kept');
 	// a non-number is still refused (the validation table has those), and a recommendation still needs its prediction fields,
 	// competingVolume among them: null from a page of M2, a number from an older one
@@ -653,7 +653,7 @@ test('predictions: a prediction from before the listing-price figures (M2 page) 
 	assert.equal((await app.post('/api/runs', older)).status, 201);
 	const saved = app.read(body.id).predictions;
 	assert.deepEqual(saved.map(p => listing.map(key => p[key])), saved.map(() => [null, null, null, null, null]));
-	assert.deepEqual(Object.keys(saved[0]), ['typeId', 'name', 'isAlwaysShow', 'filteredReason', 'recommended', 'recommendation', ...exportPersist.PREDICTION_EXTRA_FIELDS, 'demandSpike', 'fillSpike']);
+	assert.deepEqual(Object.keys(saved[0]), ['typeId', 'name', 'isAlwaysShow', 'filteredReason', 'recommended', 'recommendation', ...exportPersist.PREDICTION_EXTRA_FIELDS, 'demandSpike', 'fillSpike', 'stocked']);
 	assert.equal(saved[3].relistCostPerItemMil, body.predictions[3].relistCostPerItemMil, 'the figures it did send are kept');
 });
 
@@ -668,7 +668,7 @@ test('predictions: only the known keys are kept, in the page\'s order', async (t
 	assert.equal((await app.post('/api/runs', noisy)).status, 201);
 	const saved = app.read(body.id);
 	assert.deepEqual(saved.predictions[2], body.predictions[2]);
-	assert.deepEqual(Object.keys(saved.predictions[2]), ['typeId', 'name', 'isAlwaysShow', 'filteredReason', 'recommended', 'recommendation', ...exportPersist.PREDICTION_EXTRA_FIELDS, 'demandSpike', 'fillSpike']);
+	assert.deepEqual(Object.keys(saved.predictions[2]), ['typeId', 'name', 'isAlwaysShow', 'filteredReason', 'recommended', 'recommendation', ...exportPersist.PREDICTION_EXTRA_FIELDS, 'demandSpike', 'fillSpike', 'stocked']);
 	assert.deepEqual(saved.predictions[2].recommendation, body.predictions[2].recommendation);
 });
 
@@ -1110,4 +1110,21 @@ test('the storage budget reads each run\'s context size and can drop a context, 
 	assert.equal((await store.save({ ...first, copiedAt: T3 })).copyCount, 2);
 	assert.deepEqual(store.list({ context: true }).find(run => run.id === first.id).context, {});
 	assert.deepEqual(store.list({ predictions: true }).find(run => run.id === first.id).predictions, first.predictions, 'and after another copy');
+});
+
+test('predictions: stocked ({listed, held, inTransit} or null) round-trips; an older page\'s entry saves null; a non-number is refused', async (t) => {
+	const app = await startApp(t);
+	const body = await makeBodyWithTable();
+	const stocked = structuredClone(body);
+	stocked.predictions[0].stocked = { listed: 12, held: 3, inTransit: 5 };
+	delete stocked.predictions[1].stocked;
+	assert.equal((await app.post('/api/runs', stocked)).status, 201);
+	const saved = app.read(body.id).predictions;
+	assert.deepEqual(saved[0].stocked, { listed: 12, held: 3, inTransit: 5 });
+	assert.equal(saved[1].stocked, null);
+	const bad = structuredClone(body);
+	bad.predictions[0].stocked = { listed: 'x', held: 0, inTransit: 0 };
+	const res = await app.post('/api/runs', bad);
+	assert.equal(res.status, 400);
+	assert.match(res.json.detail, /predictions\[0\]\.stocked\.listed/);
 });

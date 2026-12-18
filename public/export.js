@@ -750,6 +750,14 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 		try { localStorage.setItem(PREFIX + key, JSON.stringify(val)); } catch (e) { /* ignore */ }
 	};
 
+	// typeId -> {listed, held, inTransit, stockedWords, transitWords}: the last Refresh's answer, for the name tooltip and the saved run
+	let stockedById = lsGet('stockedById', {});
+	if (stockedById === null || typeof stockedById !== 'object' || Array.isArray(stockedById)) stockedById = {};
+	const stockedTitle = (typeId) => {
+		const entry = stockedById[typeId];
+		return entry ? [entry.stockedWords && `stocked: ${entry.stockedWords}`, entry.transitWords].filter(Boolean).join('; ') : '';
+	};
+
 	//--- elements
 	const startSel = $('#startStation');
 	const endSel = $('#endStation');
@@ -1009,7 +1017,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 	// reads "≥ 1.5" for a censored value); sorting and the column filters still use val. `mark(row)` is the cell's
 	// observed-figure sentence (null when nothing was observed): it adds the dotted underline and ends the tooltip.
 	const COLUMNS = [
-		{ key: 'select', label: '', sort: (r) => selected.has(r.typeId) ? 1 : 0, help: 'checked rows are always shown, summed in the totals and included in Copy orders. Greyed rows are stocked items.' },
+		{ key: 'select', label: '', sort: (r) => selected.has(r.typeId) ? 1 : 0, help: 'checked rows are always shown, summed in the totals and included in Copy orders. Greyed rows are stocked items or items in transit.' },
 		{ key: 'name', label: 'name', sort: (r) => r.name.toLowerCase(), text: true, help: 'dim rows were filtered out; hover the name for the reason' },
 		{ key: 'dailyProfitMil', label: 'daily profit', val: (r) => num(r.report.dailyProfitMil), fmt: fmtMil,
 			help: `profit on the quantity ÷ max(days to clear, 1), in millions. Red when outside the column's min/max (the default min is the old filter limit, 1M/day). ${SPIKE_HELP}. ${BLENDED_HELP}`,
@@ -1313,7 +1321,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 		tr.classList.toggle('dim', filtered);
 		tr.classList.toggle('alwaysShowItem', !!row.isAlwaysShow);
 		const nameCell = tr.querySelector('td.nameCell');
-		nameCell.title = row.report.filteredReason || (colHidden ? firstColFilterText(base) : '');
+		nameCell.title = [row.report.filteredReason || (colHidden ? firstColFilterText(base) : ''), stockedTitle(row.typeId)].filter(Boolean).join('; ');
 		// the displayed figures that break a limit turn red, the tooltip says which: the estimate's (days to clear
 		// beyond the horizon) and the columns' own min/max
 		const breaches = new Set(estimate.limitBreaches(row.report, reportConfig({ typeId: row.typeId, isAlwaysShow: row.isAlwaysShow, daysToComplete: row.daysToComplete, minRoi: row.minRoi, fees: row.fees })));
@@ -1882,7 +1890,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 				typeId: r.typeId, name: r.name, m3: r.m3, qty: orderQty(r), factor: r.factor, base: r.base, report: r.report, context: r.context, soldBefore: r.soldBefore,
 				orderCostMil: orderCost(r), orderRevenueMil: orderRevenue(r), km3: km3Of(r)
 			})),
-			allRows: rows.map(r => ({ typeId: r.typeId, name: r.name, isAlwaysShow: r.isAlwaysShow, base: r.base, report: r.report }))
+			allRows: rows.map(r => ({ typeId: r.typeId, name: r.name, isAlwaysShow: r.isAlwaysShow, stocked: stockedById[r.typeId] || null, base: r.base, report: r.report }))
 		});
 		if (run === null) return;
 		const response = await fetch('/api/runs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(await exportPersist.withId(run)) });
@@ -1926,11 +1934,16 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 	});
 
 	//--- always-show list (textarea, persisted; seeded from DEFAULT_ALWAYS_SHOW_NAMES once)
+	// one name a line; a trailing " // comment" (the Refresh's words) and whole-line // comments are ignored
 	const alwaysShowNamesFromUi = () => [...new Set(
-		alwaysShowText.value.split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('//'))
+		alwaysShowText.value.split('\n').map(exportPersist.stockedNameOf).filter(name => name !== null)
 	)];
 	const storedAlwaysShow = lsGet('alwaysShowNames', null);
-	alwaysShowText.value = Array.isArray(storedAlwaysShow) ? storedAlwaysShow.join('\n') : DEFAULT_ALWAYS_SHOW_NAMES.join('\n');
+	// the text as typed (comments, the Refresh's marker and lines) is kept whole beside the names, so a reload restores it
+	const storedAlwaysShowText = lsGet('alwaysShowText', null);
+	alwaysShowText.value = typeof storedAlwaysShowText === 'string'
+		? storedAlwaysShowText
+		: (Array.isArray(storedAlwaysShow) ? storedAlwaysShow.join('\n') : DEFAULT_ALWAYS_SHOW_NAMES.join('\n'));
 	if (!Array.isArray(storedAlwaysShow)) lsSet('alwaysShowNames', alwaysShowNamesFromUi());
 
 	// Edits apply live: names are resolved, the set is swapped, and every item that entered or left it
@@ -1951,6 +1964,7 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 		alwaysShowSyncChain = alwaysShowSyncChain.then(async () => {
 			const names = alwaysShowNamesFromUi();
 			lsSet('alwaysShowNames', names);
+			lsSet('alwaysShowText', alwaysShowText.value);
 			alwaysShowNote.textContent = names.length ? 'resolving…' : '';
 			let resolved;
 			try {
@@ -1983,6 +1997,72 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 		}).catch(e => console.error('always-show sync failed', e));
 		return alwaysShowSyncChain;
 	};
+	//--- Refresh: read the linked characters' synced orders, hangars and contracts (GET /api/stock) into the list
+	const refreshStockedBtn = $('#refreshStocked');
+	const FETCH_TIMEOUT_MS = 30000;
+	const fetchJson = async (path, init = {}) => {
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+		try {
+			return await fetch(path, { ...init, signal: controller.signal });
+		} finally {
+			clearTimeout(timer);
+		}
+	};
+	const refreshStocked = async () => {
+		refreshStockedBtn.disabled = true;
+		try {
+			alwaysShowNote.textContent = 'syncing…';
+			try {
+				const synced = await fetchJson('/api/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ market: false, force: true }) });
+				if (!synced.ok) alwaysShowNote.textContent = `sync failed: ${synced.status}`;
+			} catch (e) {
+				alwaysShowNote.textContent = `sync failed: ${e.message || e}`;
+			}
+			const syncNote = alwaysShowNote.textContent === 'syncing…' ? '' : `${alwaysShowNote.textContent}; `;
+			alwaysShowNote.textContent = `${syncNote}reading…`;
+			const start = STATIONS[startSel.value];
+			const end = STATIONS[endSel.value];
+			const response = await fetchJson(`/api/stock?stationId=${encodeURIComponent(end.stationId)}&sourceStationId=${encodeURIComponent(start.stationId)}`);
+			if (response.status === 503) { alwaysShowNote.textContent = 'the server is not configured'; return; }
+			if (!response.ok) { alwaysShowNote.textContent = `refresh failed: /api/stock answered ${response.status}`; return; }
+			const answer = await response.json();
+			if (!Array.isArray(answer.characters) || answer.characters.length === 0) { alwaysShowNote.textContent = 'no character linked'; return; }
+			// a type the ledger has no name for is named by the page, like any row
+			const names = {};
+			const nameless = [...answer.stocked, ...answer.inTransit].filter(entry => entry.name === null).map(entry => entry.typeId);
+			await Promise.all([...new Set(nameless)].map(async (typeId) => {
+				try { names[typeId] = await util.getTypeName(typeId, liveOptions); } catch (e) { /* stays a comment line */ }
+			}));
+			const stationNames = Object.fromEntries(Object.entries(STATIONS).map(([key, station]) => [station.stationId, key]));
+			const nowMs = Date.now();
+			const lines = exportPersist.stockedLinesFrom(answer, { stationNames, names });
+			alwaysShowText.value = exportPersist.mergeStockedText(alwaysShowText.value, lines, { nowMs, characters: answer.characters });
+
+			const wordsOptions = { stationNames, sourceStationId: answer.sourceStationId };
+			const next = {};
+			for (const entry of answer.stocked) {
+				next[entry.typeId] = { listed: entry.listed, held: entry.held, inTransit: 0, stockedWords: exportPersist.stockedWords(entry, null, wordsOptions), transitWords: '' };
+			}
+			for (const entry of answer.inTransit) {
+				const known = next[entry.typeId] || { listed: 0, held: 0, inTransit: 0, stockedWords: '', transitWords: '' };
+				known.inTransit = entry.units;
+				known.transitWords = exportPersist.stockedWords(null, entry, wordsOptions);
+				next[entry.typeId] = known;
+			}
+			stockedById = next;
+			lsSet('stockedById', stockedById);
+			refreshRowEls();
+			await syncAlwaysShow();
+			alwaysShowNote.textContent = `${answer.stocked.length} stocked, ${answer.inTransit.length} in transit; ${answer.characters.map(c => exportPersist.syncedWordsOf(c, nowMs)).join(', ')}`
+				+ (alwaysShowNote.textContent.includes('not found') ? ` (${alwaysShowNote.textContent})` : '');
+		} catch (e) {
+			alwaysShowNote.textContent = `refresh failed: ${e.message || e}`;
+		} finally {
+			refreshStockedBtn.disabled = false;
+		}
+	};
+	refreshStockedBtn.addEventListener('click', refreshStocked);
 	let alwaysShowInputTimer = null;
 	alwaysShowText.addEventListener('input', () => {
 		clearTimeout(alwaysShowInputTimer);
