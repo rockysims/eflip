@@ -85,10 +85,11 @@ test('a type in a courier and an exchange has one entry whose units are the sum 
 	assert.deepEqual(griffin.stages.map(stage => [stage.stage, stage.units]), [['courier', 8], ['exchange', 2]]);
 });
 
-test('a stack in a linked hangar at the start station is in transit as source-hangar, with no contract and no date; an assembled ship there is not', () => {
-	const isogen = answer().inTransit.find(entry => entry.typeId === 39);
-	assert.deepEqual(isogen.stages, [{ stage: 'source-hangar', units: 7, contractId: null, since: null, characterId: IVAN, characterName: 'Ivan Tester' }]);
-	assert.ok(!transitIds(answer()).includes(36));
+test('a stack in a linked hangar at the start station is neither in transit nor stocked, and neither is an assembled ship there', () => {
+	const out = answer();
+	assert.ok(!transitIds(out).includes(39));
+	assert.ok(!out.stocked.some(entry => entry.typeId === 39));
+	assert.ok(!transitIds(out).includes(36));
 });
 
 test('held counts only the station hangar: a stack of an assembled ship (is_singleton) or inside a container or ship is left out', () => {

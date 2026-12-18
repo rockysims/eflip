@@ -13,7 +13,7 @@
 //   36 Impairor (a ship): an assembled one (is_singleton) in GRANT's AMARR hangar, and one in IVAN's JITA hangar: neither counts.
 //   37 a fitted module: GRANT's, location_type 'item', flag HiSlot0, inside the ship: not stock.
 //   38 a stack of 40 in a container in GRANT's AMARR hangar (location_type 'item', flag Unlocked): not stock under this rule.
-//   39 Isogen: IVAN holds 7 in the JITA hangar: in transit as `source-hangar`.
+//   39 Isogen: IVAN holds 7 in the JITA hangar: nothing (the start-station hangar is not read).
 //   40 Griffin: 8 in courier 9001 plus 2 in the outstanding exchange 9005 (IVAN to GRANT): 10 in transit, two stages.
 //   41: 99 in courier 9001 with is_included false (an item the issuer asks for in return, not one sent): not counted.
 //   42, 43: items of a finished courier 9002 and a deleted one 9003: nothing (the finished one is in the hangar by
@@ -26,7 +26,7 @@
 // stored once, in GRANT's: it counts once. 9001 was issued 2026-12-10T10:00:00Z and accepted 2026-12-11T08:30:00Z
 // (`since` is the acceptance); 9005 was issued 2026-12-16T09:00:00Z.
 //
-// By name (Griffin, Hobgoblin I, Isogen, Pyerite; Pyerite, Tritanium, then the unnamed 47 last), EXPECTED is
+// By name (Griffin, Hobgoblin I, Pyerite; Pyerite, Tritanium, then the unnamed 47 last), EXPECTED is
 // the answer for stationId AMARR and sourceStationId JITA.
 const IVAN = 90000001;
 const GRANT = 90000002;
@@ -153,11 +153,6 @@ const EXPECTED = {
 		{
 			typeId: 44, name: 'Hobgoblin I', units: 20, stages: [
 				{ stage: 'exchange', units: 20, contractId: 9005, since: '2026-12-16T09:00:00Z', characterId: IVAN, characterName: 'Ivan Tester' }
-			]
-		},
-		{
-			typeId: 39, name: 'Isogen', units: 7, stages: [
-				{ stage: 'source-hangar', units: 7, contractId: null, since: null, characterId: IVAN, characterName: 'Ivan Tester' }
 			]
 		},
 		{

@@ -794,8 +794,9 @@ Fixtures are small hand-written order/history arrays.
     ship, a fitted module or a container's contents are not counted); *in transit* is the items of
     a courier from the start station to the destination whose status is `outstanding` or
     `in_progress`, of an `outstanding` item exchange whose issuer and assignee are both linked
-    (escrow, in nobody's assets), and the packaged stacks in a linked character's hangar at the
-    start station (bought, not yet handed over or wrapped). A contract seen from two linked
+    (escrow, in nobody's assets). A hangar at the start station is not read: Rocky buys and
+    wraps the courier at once, and "there will inevitably be a sprinkling of unrelated items"
+    there (his words, 2026-12-17, dropping the plan's proposed third stage). A contract seen from two linked
     ledgers counts once; a finished, deleted or expired contract and a hand-off to an unlinked
     character are nothing (the warning of docs/trade-results-plan.md decision 22 already covers the last). Names come from
     `ledger/types.json`, else the page names the type itself. **The page**: a Refresh button

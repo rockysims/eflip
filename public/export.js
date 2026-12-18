@@ -2034,20 +2034,18 @@ const runReport = async ({ startStationKey, endStationKey, alwaysShowIds = new S
 			await Promise.all([...new Set(nameless)].map(async (typeId) => {
 				try { names[typeId] = await util.getTypeName(typeId, liveOptions); } catch (e) { /* stays a comment line */ }
 			}));
-			const stationNames = Object.fromEntries(Object.entries(STATIONS).map(([key, station]) => [station.stationId, key]));
 			const nowMs = Date.now();
-			const lines = exportPersist.stockedLinesFrom(answer, { stationNames, names });
+			const lines = exportPersist.stockedLinesFrom(answer, { names });
 			alwaysShowText.value = exportPersist.mergeStockedText(alwaysShowText.value, lines, { nowMs, characters: answer.characters });
 
-			const wordsOptions = { stationNames, sourceStationId: answer.sourceStationId };
 			const next = {};
 			for (const entry of answer.stocked) {
-				next[entry.typeId] = { listed: entry.listed, held: entry.held, inTransit: 0, stockedWords: exportPersist.stockedWords(entry, null, wordsOptions), transitWords: '' };
+				next[entry.typeId] = { listed: entry.listed, held: entry.held, inTransit: 0, stockedWords: exportPersist.stockedWords(entry, null), transitWords: '' };
 			}
 			for (const entry of answer.inTransit) {
 				const known = next[entry.typeId] || { listed: 0, held: 0, inTransit: 0, stockedWords: '', transitWords: '' };
 				known.inTransit = entry.units;
-				known.transitWords = exportPersist.stockedWords(null, entry, wordsOptions);
+				known.transitWords = exportPersist.stockedWords(null, entry);
 				next[entry.typeId] = known;
 			}
 			stockedById = next;

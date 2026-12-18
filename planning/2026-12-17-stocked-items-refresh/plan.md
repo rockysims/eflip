@@ -30,8 +30,8 @@ Terms (the page's own words where it has them):
   held (in the station hangar), read from the synced data.
 - **in transit** (new): the types bought for the destination that are not there yet: in a courier
   from the start station to the destination that is `outstanding` or `in_progress`, in an
-  outstanding item exchange between two linked characters, or (pending Q2) in a linked character's
-  hangar at the start station.
+  outstanding item exchange between two linked characters. Not a hangar at the start station
+  (Q2, revised 2026-12-17: notes.md §9).
 - **Refresh**: the button beside the list that reads the linked characters' synced data (after a
   sync, pending Q4) and rewrites the list's generated lines.
 - **the synced data**: the per-character snapshot `{orders, assets}` of the last sync and the
@@ -81,7 +81,7 @@ results page, the orders page, a new ESI scope or route (none is needed), the ba
 
 ## Decisions (notes.md §6, 2026-12-17)
 
-Settled: Q1, Q2 (with the start-station hangars), Q3 (units shown, not in the estimate) and Q5 (one
+Settled: Q1, Q2 (revised to couriers and exchanges only, notes.md §9), Q3 (units shown, not in the estimate) and Q5 (one
 textarea, Rocky's lines above the marker survive) as proposed. Q4: Refresh syncs first (uncontested),
 and the previous generated block is kept once under the new one, commented out; the one before that
 is dropped (Rocky's words in notes.md §6). The start is given.
@@ -96,7 +96,7 @@ is dropped (Rocky's words in notes.md §6). The start is given.
   stocked:   [{ typeId, name (string | null), listed, held,
                 byCharacter: [{ characterId, characterName, listed, held }] }],
   inTransit: [{ typeId, name, units,
-                stages: [{ stage: 'courier' | 'exchange' | 'source-hangar', units,
+                stages: [{ stage: 'courier' | 'exchange', units,
                            contractId (number | null), since (ISO | null), characterId, characterName }] }] }
 ```
 
@@ -108,8 +108,8 @@ summed `volume_remain` of the character's open sell orders at `stationId`; `held
 `end_location_id === stationId`, issued by a linked character, its items with `is_included !== false`,
 `since` = `date_accepted` else `date_issued`. An `exchange` stage is an `item_exchange` with status
 `outstanding`, `issuer_id` and `assignee_id` both linked, `since` = `date_issued`, `characterId` the
-issuer. A contract seen in two linked ledgers counts once (by contract id). A `source-hangar` stage is
-the held rule at `sourceStationId`, `contractId` and `since` null. Names come from `ledger.readTypes()`
+issuer. A contract seen in two linked ledgers counts once (by contract id). (A `source-hangar` stage, the
+held rule at `sourceStationId`, was in the first build and dropped on 2026-12-17: notes.md §9.) Names come from `ledger.readTypes()`
 (`name: null` when absent; the page names those itself with `util.getTypeName`). `characters` lists
 every linked character from the token store with `GET /api/sync`'s `syncedAt` and `status` for it.
 400 for a missing or malformed id; with no character linked, empty arrays. The answer is cached a

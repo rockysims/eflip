@@ -168,3 +168,12 @@ Found and fixed: the copy's tokens need re-linking, so the forced sync did nothi
 today's and the sync's own status when it did not go well: "Grant Isk synced 2026-12-07 18:40 (needs
 re-linking)", "last sync failed", "last sync partial" (`syncedWordsOf` in export-persist.js, used by
 the note and the marker line).
+
+## 9. Q2 revised (2026-12-17, after PR #3 was opened)
+
+Rocky: "(a) and (b) only. there will inevitably be a sprinkling of unrelated items so 'The cost is
+that any packaged stack a linked character keeps at Jita for other reasons shows as in transit' is
+too high a cost. Also I buy in jita and create the courier immediately after so the gap is unlikely
+to manifest." The `source-hangar` stage is removed from the reader, the fixture, the page's words and
+the docs; `sourceStationId` now only places the courier. He also re-linked all five characters on
+the live machine a few days before.

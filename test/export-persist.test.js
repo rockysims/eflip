@@ -17,12 +17,12 @@ const ANSWER = {
 		{ typeId: 4, name: null, listed: 1, held: 0, byCharacter: [{ characterId: 9, characterName: 'Grant Isk', listed: 1, held: 0 }] }
 	],
 	inTransit: [
-		{ typeId: 2, name: 'Ladar Sensor Cluster', units: 10, stages: [{ stage: 'source-hangar', units: 10, contractId: null, since: null, characterId: 8, characterName: 'Ivan' }] },
+		{ typeId: 2, name: 'Ladar Sensor Cluster', units: 10, stages: [{ stage: 'exchange', units: 10, contractId: 78, since: '2026-12-15T01:00:00Z', characterId: 8, characterName: 'Ivan' }] },
 		{ typeId: 3, name: 'Small Pulse Laser Battery', units: 5, stages: [{ stage: 'courier', units: 5, contractId: 238064411, since: '2026-12-11T10:00:00Z', characterId: 9, characterName: 'Grant Isk' }] },
 		{ typeId: 5, name: 'Warp Scrambler', units: 1, stages: [{ stage: 'exchange', units: 1, contractId: 77, since: '2026-12-16T01:00:00Z', characterId: 8, characterName: 'Ivan' }] }
 	]
 };
-const OPTIONS = { stationNames: { 60003760: 'Jita' }, names: { 4: 'Resolved Name' } };
+const OPTIONS = { names: { 4: 'Resolved Name' } };
 
 test('stockedNameOf: the name before the first " //", null for blank and comment lines', () => {
 	assert.equal(ep.stockedNameOf('Griffin'), 'Griffin');
@@ -45,7 +45,7 @@ test('splitStockedText: no marker is all own; the markers split own, generated a
 test('stockedLinesFrom: one line per type, both parts merged, words for each stage, a nameless type a comment', () => {
 	assert.deepEqual(ep.stockedLinesFrom(ANSWER, OPTIONS), [
 		'Griffin // 12 listed, 3 held (Grant Isk)',
-		'Ladar Sensor Cluster // 2 held (Grant Isk); in transit: 10, Ivan\'s hangar at Jita',
+		'Ladar Sensor Cluster // 2 held (Grant Isk); in transit: 10, exchange 78 since 2026-12-15',
 		'Resolved Name // 1 listed (Grant Isk)',
 		'Small Pulse Laser Battery // in transit: 5, courier 238064411 since 2026-12-11',
 		'Warp Scrambler // in transit: 1, exchange 77 since 2026-12-16'
@@ -70,7 +70,7 @@ test('mergeStockedText: the exact text of notes.md section 7, own lines kept, on
 		'// my own notes stay here',
 		'// --- from the linked characters, refreshed 2026-12-17 14:05 UTC (Grant Isk synced 14:05, Ivan synced 14:05) ---',
 		'Griffin // 12 listed, 3 held (Grant Isk)',
-		'Ladar Sensor Cluster // 2 held (Grant Isk); in transit: 10, Ivan\'s hangar at Jita',
+		'Ladar Sensor Cluster // 2 held (Grant Isk); in transit: 10, exchange 78 since 2026-12-15',
 		'// --- before that, refreshed 2026-12-16 09:12 UTC ---',
 		'// Griffin // 12 listed (Grant Isk)'
 	].join('\n'));
@@ -79,7 +79,7 @@ test('mergeStockedText: the exact text of notes.md section 7, own lines kept, on
 	const parts = ep.splitStockedText(third);
 	assert.deepEqual(parts.own, ['Blood Brass Tag', '// my own notes stay here']);
 	assert.deepEqual(parts.generated, ['Zed']);
-	assert.deepEqual(parts.previous, ['// Griffin // 12 listed, 3 held (Grant Isk)', '// Ladar Sensor Cluster // 2 held (Grant Isk); in transit: 10, Ivan\'s hangar at Jita']);
+	assert.deepEqual(parts.previous, ['// Griffin // 12 listed, 3 held (Grant Isk)', '// Ladar Sensor Cluster // 2 held (Grant Isk); in transit: 10, exchange 78 since 2026-12-15']);
 	assert.match(third, /refreshed 2026-12-17 15:05 UTC \(Grant Isk never synced\) ---/);
 	assert.match(third, /before that, refreshed 2026-12-17 14:05 UTC ---/);
 	assert.equal(third.split('\n').filter(l => l.startsWith(ep.STOCKED_PREVIOUS_PREFIX)).length, 1);

@@ -317,18 +317,16 @@
 		return `${name} synced ${sameUtcDay(at, nowMs) ? hhmmUtc(at) : `${new Date(at).toISOString().slice(0, 10)} ${hhmmUtc(at)}`}${status}`;
 	};
 
-	const stagePhrase = (stage, { stationNames = {}, sourceStationId = null } = {}) => {
+	// "courier 238064411 since 2026-12-11", "exchange 77 since 2026-12-16"; a stage the page does not know by its name
+	const stagePhrase = (stage) => {
 		const day = isoDay(stage.since);
 		const since = day ? ` since ${day}` : '';
-		if (stage.stage === 'courier') return `courier ${stage.contractId}${since}`;
-		if (stage.stage === 'exchange') return `exchange ${stage.contractId}${since}`;
-		const place = stationNames[sourceStationId] ?? (sourceStationId != null ? `station ${sourceStationId}` : 'the start station');
-		return `${stage.characterName ?? 'a character'}'s hangar at ${place}`;
+		return `${stage.stage}${stage.contractId != null ? ` ${stage.contractId}` : ''}${since}`;
 	};
 
 	// The words of the trailing comment: "12 listed, 3 held (Grant Isk); in transit: 5, courier 238064411 since 2026-12-11".
 	// `stock` is a stocked entry or null, `transit` an inTransit entry or null.
-	const stockedWords = (stock, transit, options = {}) => {
+	const stockedWords = (stock, transit) => {
 		const parts = [];
 		if (stock) {
 			const counts = [];
@@ -340,24 +338,23 @@
 			}
 		}
 		if (transit && transit.units > 0) {
-			const stages = (transit.stages || []).map(stage => stagePhrase(stage, options));
+			const stages = (transit.stages || []).map(stagePhrase);
 			parts.push(`in transit: ${[transit.units, ...[...new Set(stages)]].join(', ')}`);
 		}
 		return parts.join('; ');
 	};
 
 	// The generated lines of a GET /api/stock answer, one per type, in the answer's order (stocked first, then the
-	// types only in transit). options: {stationNames: {<stationId>: name}, names: {<typeId>: name} for the names the
+	// types only in transit). options: {names: {<typeId>: name} for the names the
 	// server lacked}. A type with no name stays a comment ("// type 123 // ..."), it cannot resolve.
 	const stockedLinesFrom = (answer, options = {}) => {
 		const stocked = Array.isArray(answer?.stocked) ? answer.stocked : [];
 		const inTransit = Array.isArray(answer?.inTransit) ? answer.inTransit : [];
-		const wordsOptions = { stationNames: options.stationNames, sourceStationId: answer?.sourceStationId ?? null };
 		const transitById = new Map(inTransit.map(entry => [entry.typeId, entry]));
 		const seen = new Set();
 		const lines = [];
 		const add = (typeId, name, stock, transit) => {
-			const words = stockedWords(stock, transit, wordsOptions);
+			const words = stockedWords(stock, transit);
 			const resolved = name ?? options.names?.[typeId] ?? null;
 			lines.push(resolved ? (words ? `${resolved} // ${words}` : resolved) : `// type ${typeId} // ${words}`);
 		};
