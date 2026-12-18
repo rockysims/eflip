@@ -262,3 +262,20 @@ Fix: M4 below. One rule on both sides, in days: a day counts at most K × the ne
 the observed days read against the history model's day as the floor of the runner-up; and the
 observed DEMAND window becomes 14 days (events, i.e. avg days idle and rivals, keep max(days to
 clear, 3)), so a 5-day horizon no longer means 5 days of demand evidence.
+
+## 13. 30 days, not 14 (2026-12-17); the example grounded
+
+Rocky: "how about 30 days? why 14?" The 14 was caution about book-log retention, and the README's
+measured figure refutes it: the logs grow about 0.2 MB an hour, so the 45 % share of a 1 GB budget
+holds about three months. 30 it is, the same span as the history model's DAYS_CONSIDERED, and with
+the same recency weighting (half-life 30 days) on the observed days so a flat 30-day mean does not
+lag a change in demand. fV becomes covered days ÷ 30, so short coverage leans on the model by itself.
+A volume window of 30 days of hourly samples is ~720 samples a type per request: P4.1 measures the
+cost of /api/market-stats on a full table and says if it needs a cache.
+
+Enduring Electronics (41269), Domain history fetched 2026-12-17: 2026-12-15 sold 3,000 units in
+2 trades at 99,860 ISK; the runner-up of the last 30 days is 157 (a buy-order-fill day at 1,501)
+and the sell-side days (17,890–100,000 ISK) are 133, 61, 65 and 96 units; median day 42. PR #1
+merged and live 2026-12-17: the history side now counts the day as 3 × the sell-side runner-up
+(≈ 400), and the observed side (3,000 inside the 5-day window, full coverage) still carries it:
+the case M4 fixes. Test fixture for P4.2.
