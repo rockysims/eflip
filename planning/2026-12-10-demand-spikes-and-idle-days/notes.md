@@ -284,3 +284,87 @@ Smoke test 2026-12-17 (scratchpad copy of this Mac's data, region book off, port
 7,765 reports, 638 rows; three rendered rows named a cut observed day, the help names 30 days, console
 errors only the page's cache-miss 404s. A split day reads fractional units (3.634), so the tooltip rounds
 them. P4.1's timing: 358 logs at a 30-day window compute in ~14 ms, so no cache.
+
+## 14. The backtest read (M3), 2026-12-18 04:38 UTC on the live machine
+
+62 runs since 2026-11-29, 40 scored, 188 copied rows with realized sales. What it says:
+
+- **'rate' vs 'decay'.** Re-estimated from the saved context, 'rate' recommends slightly MORE than
+  'decay' (sold ÷ recommended median 0.44 vs 0.50, same p75 0.67) and predicts the same share
+  (median 0.83 both; p25 0.68 vs 0.66). Rocky's report is slower turnover, so 'rate' moves the wrong
+  way, as the M2 noise analysis predicted for sellers idle 1–9 days. Decision: 'decay' stays live;
+  the 'rate' switch stays in the code for a later look, not as a candidate on this evidence.
+- **The share is the gap.** Predicted share 0.83 median (mean 0.79); realized 0.27 (mean 0.43).
+  Relists realized 0.017 of the sell price per unit (mean 0.040) against 0.012 predicted (mean 0.017).
+  Both say the same thing: more competition than the per-order model reads. Caveat: realized share is
+  sold ÷ the market's sell-side volume with sold-out rows included, and 86 of 188 rows sold out, so on
+  those the realized share is bounded by what he had, not by rivals. The split (rows that sold out vs
+  rows that did not) is not in the report yet; it is the next backtest line to add before any model
+  change is sized from this.
+- **K cannot be read yet.** "market volume ÷ predicted demand, uncapped" has n = 0: the scored runs
+  were saved before the cap fields existed (PR #1 live 2026-12-17). The capped line reads median
+  1.36 (p25 0.44, p75 4.33): the market sold more than the model's demand at the median, so the cap
+  is not starving the recommendation overall. Runs from 2026-12-17 on carry the fields; the first
+  are scorable 2026-12-22 noon UTC, all 22 open ones by 2026-12-23 noon.
+- **Re-estimate check:** 142 of 188 reproduce the saved recommendation under 'decay', 159 within 1
+  unit. The misses run lower (62572: saved 3742, re-estimated 2772), consistent with the re-estimate
+  applying the spike cap the saved run did not have; one runs slightly higher (5555 vs 5578), cause
+  not traced. The check should re-estimate with the saved run's own cap state (none before 12-17) to
+  be exact; and the re-estimated means (210.9) are swamped by a row whose re-estimate recommends ~0,
+  so those lines want a guard (recommended ≥ 1).
+- **Prices:** capMean (live) held in 73 % of copied rows, capMax 55 %, capList 45 %. Realized ÷
+  predicted profit per unit 0.95 median. The price side is fine.
+- **Quantity:** sold ÷ bought 0.67 median, 46 % sold out; sold ÷ recommended 0.50.
+
+## 15. Reading the share (2026-12-18), and volume by price
+
+Rocky: "I think that might be a key insight. Let's think about how to split those (and help me build a
+better mental model)." And: when he reads a history he stratifies volume into price buckets; 100 a day
+at 10M for a few days then 10 a day at 30M averaged together loses the meaning.
+
+### The share, decomposed
+
+Predicted share is time on top: ours ÷ (ours + rivals' re-price rates), applied to the whole horizon.
+Realized share in the backtest is units sold ÷ the market's sell-side volume over the window, on every
+copied row. The two differ for three separable reasons, and only the third is the rivals model's error:
+
+1. **Not listed yet.** The window starts on the copy day; the haul reaches Amarr a day or two later
+   and is listed after that. Those days are zero share by construction. A five-day window with two
+   unlisted days scales the realized share by 0.6 whatever the competition.
+2. **Sold out.** After the last unit goes the share is zero again, and that is success, not
+   competition. On a sold-out row the realized share is bounded by quantity ÷ market volume: with the
+   recommendation Q = demand × share × H and the market selling V ≈ demand × H, it reads ≈ predicted
+   share × (predicted ÷ actual demand), so a market that sold 1.36× the model (the report's median)
+   drags it to ≈ 0.6 even if the competition model were exact. A sold-out row is a lower bound.
+3. **On top less than modelled** while listed with stock. This is the competition gap, measured only
+   on listed-with-stock days: sold on those days ÷ the market's sell-side volume on those days.
+
+So the split is not "sold out vs not" but a decomposition of each window's days into unlisted, listed
+with stock, and after sold out; "share while listed" is the number to compare with the predicted
+share. The ledger has what it takes (order-log.json, orders-history.json per seller: when each sell
+order appeared and its state), and the backtest already fetches daily history, so the per-day market
+volume is there. Added to the backtest 2026-12-18 with the plain sold-out split beside it (the plain
+split is cheap and shows how much the bound bites). Expected shape of the result: the share while
+listed sits between 0.27 and 0.83; how far below 0.83 is the rivals model's error, and the unlisted
+days tell whether the horizon should start at listing rather than at the copy.
+
+### Volume by price
+
+What the history model does already: a day counts only when selling at that day's (capped) high is
+profitable at our costs (a day-level price gate), and of a counted day only the high-side fraction
+counts, highFrac = (average − low) ÷ (high − low), i.e. how much of the day's volume traded near the
+high. Rocky's example (one day: 100 units at 10M and 10 at 30M, so average ≈ 11.8M) reads highFrac
+≈ 0.09 → 10 units at the high: the stratification he does by eye, inferred from ESI's avg/high/low.
+Across days: at a sell price of 30M the 10M days are unprofitable and fall out (demand 10/day); at
+10M every day counts, and the 30M days' 10 units would also have sold at 10M (demand ≈ 85/day, a
+little low). At 20M only the 30M days count (10/day), conservative. The history side is a step
+demand curve at day grain, and the step is in the right direction.
+
+The gap is the observed side. Since M4 the book log's fills over 30 days dominate the demand at full
+coverage, and a fill counts whatever the filled order's price: 100 units filled off a 10M order say
+nothing about demand at 30M. Fix shape: market-stats records the fills' prices (fillsByDay gains the
+units by price band, or per fill {price, units}, raw-first), and the estimate counts towards the
+observed demand only fills on orders priced at or above our sell price × (1 − tolerance), the same
+gate the history has. A tooltip line would show the curve: "fills by price, 30 days: ≥ 30M 10/day ·
+10–30M 90/day". That is also Rocky's mental model made visible. Decide the gate after seeing the
+curve on real rows (the data first, the formula second). Not started; Rocky to say.

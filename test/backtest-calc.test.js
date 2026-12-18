@@ -199,9 +199,10 @@ test('summarize: the figures per rule and subset, metric and variant', () => {
 	assert.deepEqual([s.price[2].subset, s.price[2].n, s.price[2].held], ['copied', 1, 1]);
 	assert.deepEqual(s.price[3], { rule: 'capMax', subset: 'all', n: 0, held: 0, shareHeld: null, median: null, p25: null, p75: null, noTrades: 0 });
 	assert.deepEqual(s.quantity.rows[0], { metric: 'sold ÷ bought', n: 2, median: 0.75, p25: 0.625, p75: 0.875, mean: 0.75 });
-	assert.deepEqual([s.quantity.rows[1].n, s.quantity.rows[2].median, s.quantity.rows[3].median, s.quantity.rows[4].median], [1, 0.2, 0.5, 1.1]);
-	assert.deepEqual(s.quantity.rows[5], { metric: 'market volume ÷ predicted demand', n: 2, median: 0.5, p25: 0.45, p75: 0.55, mean: 0.5 });
-	assert.deepEqual(s.quantity.rows[6], { metric: 'market volume ÷ predicted demand, uncapped', n: 1, median: 0.2, p25: 0.2, p75: 0.2, mean: 0.2 }, 'only the points with an uncapped ratio');
+	const by = (name) => s.quantity.rows.find(m => m.metric === name);
+	assert.deepEqual([by('sold ÷ recommended').n, by('realized share').median, by('predicted share').median, by('realized ÷ predicted profit/unit').median], [1, 0.2, 0.5, 1.1]);
+	assert.deepEqual(by('market volume ÷ predicted demand'), { metric: 'market volume ÷ predicted demand', n: 2, median: 0.5, p25: 0.45, p75: 0.55, mean: 0.5 });
+	assert.deepEqual(by('market volume ÷ predicted demand, uncapped'), { metric: 'market volume ÷ predicted demand, uncapped', n: 1, median: 0.2, p25: 0.2, p75: 0.2, mean: 0.2 }, 'only the points with an uncapped ratio');
 	assert.deepEqual(s.quantity.soldOut, { n: 2, count: 1, share: 0.5 });
 	assert.deepEqual(s.filters[0], { variant: 'saved', n: 5, rejected: 2, rejectedMissed: 1, rejectedRight: 1, accepted: 3, acceptedRight: 2, acceptedWrong: 1, missedShare: 0.5, wrongShare: 1 / 3 });
 	assert.deepEqual(s.filters.map(f => f.variant), ['saved', 'plan', 'old']);
@@ -297,8 +298,8 @@ test('reEstimate under decay on the same fixture gives the decay figures, and ch
 	assert.deepEqual(bt.checkScore({ recommended: 20 }, decay), { saved: 20, estimated: 32, exact: false, within1: false });
 	assert.equal(bt.checkScore({ recommended: null }, decay), null);
 	assert.equal(bt.checkScore({ recommended: 32 }, null), null);
-	assert.deepEqual(bt.decayScore({ soldInWindow: 16 }, decay), { decayRecommended: 32, decayRatioRecommended: 0.5 });
-	assert.deepEqual(bt.decayScore({ soldInWindow: 16 }, null), { decayRecommended: null, decayRatioRecommended: null });
+	assert.deepEqual(bt.decayScore({ soldInWindow: 16 }, decay), { decayRecommended: 32, decayRatioRecommended: 0.5, decayLeftOut: false });
+	assert.deepEqual(bt.decayScore({ soldInWindow: 16 }, null), { decayRecommended: null, decayRatioRecommended: null, decayLeftOut: false });
 });
 
 test('reEstimate: the observed figures the row kept are rebuilt, so the demand stays the saved one', () => {
@@ -327,9 +328,9 @@ test('reEstimate: null when the context or the clock lacks what the estimate nee
 
 test('rateScore: sold ÷ the rate recommendation and the rate share; nulls without a re-estimate', () => {
 	const quantity = { soldInWindow: 30, recommended: 20 };
-	assert.deepEqual(bt.rateScore(quantity, { recommended: 40, share: 0.8 }), { rateRecommended: 40, rateShare: 0.8, rateRatioRecommended: 0.75 });
-	assert.deepEqual(bt.rateScore(quantity, { recommended: 0, share: 0.8 }), { rateRecommended: 0, rateShare: 0.8, rateRatioRecommended: null }, 'a zero recommendation is no ratio');
-	assert.deepEqual(bt.rateScore(quantity, null), { rateRecommended: null, rateShare: null, rateRatioRecommended: null });
+	assert.deepEqual(bt.rateScore(quantity, { recommended: 40, share: 0.8 }), { rateRecommended: 40, rateShare: 0.8, rateRatioRecommended: 0.75, rateLeftOut: false });
+	assert.deepEqual(bt.rateScore(quantity, { recommended: 0, share: 0.8 }), { rateRecommended: 0, rateShare: 0.8, rateRatioRecommended: null, rateLeftOut: true }, 'a zero recommendation is no ratio');
+	assert.deepEqual(bt.rateScore(quantity, null), { rateRecommended: null, rateShare: null, rateRatioRecommended: null, rateLeftOut: false });
 });
 
 test('summarize and renderTable: the rate lines sit under the quantity metrics, n counting only the rows re-estimated', () => {
@@ -340,15 +341,136 @@ test('summarize and renderTable: the rate lines sit under the quantity metrics, 
 	];
 	const s = bt.summarize(points);
 	const names = s.quantity.rows.map(m => m.metric);
-	assert.deepEqual(names.slice(0, 7), ['sold ÷ bought', 'sold ÷ recommended', 'realized share', 'predicted share', 'realized ÷ predicted profit/unit', 'market volume ÷ predicted demand', 'market volume ÷ predicted demand, uncapped'], 'the existing lines stay as they were');
-	assert.deepEqual(names.slice(7), ['sold ÷ recommended, rivals as decay (re-estimated)', 'sold ÷ recommended, rivals as a rate', 'predicted share, rivals as a rate']);
-	assert.equal(s.quantity.rows[7].n, 0, 'no decay re-estimates in these points');
-	assert.deepEqual(s.quantity.rows[8], { metric: 'sold ÷ recommended, rivals as a rate', n: 1, median: 0.5, p25: 0.5, p75: 0.5, mean: 0.5 });
-	assert.deepEqual(s.quantity.rows[9], { metric: 'predicted share, rivals as a rate', n: 1, median: 0.8, p25: 0.8, p75: 0.8, mean: 0.8 });
-	assert.equal(s.quantity.rows[3].n, 3, 'the decay share counts every row');
+	assert.deepEqual(names.slice(-3), ['sold ÷ recommended, rivals as decay (re-estimated)', 'sold ÷ recommended, rivals as a rate', 'predicted share, rivals as a rate'], 'the re-estimated lines come last');
+	const by = (name) => s.quantity.rows.find(m => m.metric === name);
+	assert.equal(by('sold ÷ recommended, rivals as decay (re-estimated)').n, 0, 'no decay re-estimates in these points');
+	assert.deepEqual(by('sold ÷ recommended, rivals as a rate'), { metric: 'sold ÷ recommended, rivals as a rate', n: 1, median: 0.5, p25: 0.5, p75: 0.5, mean: 0.5 });
+	assert.deepEqual(by('predicted share, rivals as a rate'), { metric: 'predicted share, rivals as a rate', n: 1, median: 0.8, p25: 0.8, p75: 0.8, mean: 0.8 });
+	assert.equal(by('predicted share').n, 3, 'the decay share counts every row');
 	const text = bt.renderTable(s).join('\n');
 	assert.match(text, /^sold ÷ recommended, rivals as a rate\s+1\s+0\.50\s+0\.50\s+0\.50\s+0\.50$/m);
 	assert.match(text, /^predicted share, rivals as a rate\s+1\s+0\.80\s+0\.80\s+0\.80\s+0\.80$/m);
 	// no points: both lines print with n 0
 	assert.match(bt.renderTable(bt.summarize([])).join('\n'), /^predicted share, rivals as a rate\s+0\s+-\s+-\s+-\s+-$/m);
+});
+
+test('summarize: the realized share and sold ÷ recommended split by sold out and not sold out', () => {
+	const points = [
+		{ block: 'quantity', ratio: 1, ratioRecommended: 2, realizedShare: 0.2, soldOut: true },
+		{ block: 'quantity', ratio: 1, ratioRecommended: 4, realizedShare: 0.4, soldOut: true },
+		{ block: 'quantity', ratio: 0.5, ratioRecommended: 0.5, realizedShare: 0.8, soldOut: false },
+		{ block: 'quantity', ratio: 0.2, ratioRecommended: 1, realizedShare: null, soldOut: false },
+		{ block: 'quantity', ratio: 0.1, ratioRecommended: 0.1, realizedShare: 0.6 }
+	];
+	const s = bt.summarize(points);
+	const by = (name) => s.quantity.rows.find(m => m.metric === name);
+	const so = by('realized share, sold out');
+	assert.equal(so.n, 2);
+	close(so.median, 0.3);
+	close(so.p25, 0.25);
+	close(so.p75, 0.35);
+	assert.deepEqual([by('realized share, not sold out').n, Math.round(by('realized share, not sold out').median * 100) / 100], [2, 0.7], 'a point without soldOut counts as not sold out; a null share is no value');
+	assert.deepEqual([by('sold ÷ recommended, sold out').n, by('sold ÷ recommended, sold out').median], [2, 3]);
+	assert.deepEqual([by('sold ÷ recommended, not sold out').n, by('sold ÷ recommended, not sold out').median], [3, 0.5]);
+	assert.equal(by('realized share').n, 4, 'the whole-set line still counts everyone');
+	const text = bt.renderTable(s).join('\n');
+	assert.match(text, /^realized share, sold out\s+2\s+0\.30\s+0\.25\s+0\.35\s+0\.30$/m);
+	assert.match(text, /^sold ÷ recommended, not sold out\s+3\s+0\.50\s+/m);
+});
+
+// A hand-made row: the window 2026-11-15..19 (copy 2026-11-14, 5 days). History (average halfway between low and high, so half of
+// each day's volume is sell side): 15th 10 units, 16th 20, 17th 20, 18th 40, 19th 40, sell side 5, 10, 10, 20, 20.
+const listingHistory = () => [
+	day('2026-11-15', 2, 1, 1.5, 10), day('2026-11-16', 2, 1, 1.5, 20), day('2026-11-17', 2, 1, 1.5, 20),
+	day('2026-11-18', 2, 1, 1.5, 40), day('2026-11-19', 2, 1, 1.5, 40)
+];
+
+test('listingScore: days before the first listing and after the sold-out day are left out of the share', () => {
+	// first listed the 16th (day 2 of 5), sold out the 18th (day 4): the listed-with-stock days are the 16th, 17th, 18th
+	const sales = [
+		{ date: '2026-11-16T10:00:00Z', qty: 4 }, { date: '2026-11-17T10:00:00Z', qty: 6 }, { date: '2026-11-18T10:00:00Z', qty: 10 }
+	];
+	const r = bt.listingScore({ window: WINDOW, sales, bought: 20, firstListedMs: Date.parse('2026-11-16T08:00:00Z'), historyDays: listingHistory() });
+	assert.equal(r.firstListedDay, '2026-11-16');
+	assert.equal(r.firstListedSource, 'ledger');
+	assert.equal(r.soldOutDay, '2026-11-18');
+	assert.deepEqual(r.listedDays, ['2026-11-16', '2026-11-17', '2026-11-18']);
+	assert.equal(r.unlistedDays, 1);
+	assert.equal(r.daysAfterSoldOut, 1);
+	assert.equal(r.unitsListed, 20);
+	close(r.volumeListed, 10 + 10 + 20, 'sell side of the 16th, 17th and 18th');
+	close(r.shareWhileListed, 20 / 40);
+	// the whole-window share would be 20 ÷ 65: the unlisted and sold-out days are why it is lower
+	// not sold out: the days after the first listing all count
+	const open = bt.listingScore({ window: WINDOW, sales: sales.slice(0, 2), bought: 40, firstListedMs: Date.parse('2026-11-16T08:00:00Z'), historyDays: listingHistory() });
+	assert.equal(open.soldOutDay, null);
+	assert.equal(open.listedDays.length, 4);
+	close(open.shareWhileListed, 10 / 60);
+	// a share cannot pass 1
+	assert.equal(bt.listingScore({ window: WINDOW, sales: [{ date: '2026-11-16T10:00:00Z', qty: 500 }], bought: 1000, firstListedMs: Date.parse('2026-11-16T08:00:00Z'), historyDays: listingHistory() }).shareWhileListed, 1);
+	// a listing before the window lists the whole window; one after it lists nothing
+	assert.equal(bt.listingScore({ window: WINDOW, sales: [], bought: 5, firstListedMs: Date.parse('2026-11-10T00:00:00Z'), historyDays: listingHistory() }).listedDays.length, 5);
+	const late = bt.listingScore({ window: WINDOW, sales: [], bought: 5, firstListedMs: Date.parse('2026-11-25T00:00:00Z'), historyDays: listingHistory() });
+	assert.deepEqual([late.listedDays.length, late.unlistedDays, late.shareWhileListed], [0, 5, null]);
+});
+
+test('listingScore: without listing data the first sale stands in; without either there is no listed day', () => {
+	const sales = [{ date: '2026-11-17T10:00:00Z', qty: 5 }, { date: '2026-11-18T10:00:00Z', qty: 5 }];
+	const r = bt.listingScore({ window: WINDOW, sales, bought: 30, firstListedMs: null, historyDays: listingHistory() });
+	assert.equal(r.firstListedDay, '2026-11-17');
+	assert.equal(r.firstListedSource, 'first sale');
+	assert.deepEqual(r.listedDays, ['2026-11-17', '2026-11-18', '2026-11-19']);
+	close(r.shareWhileListed, 10 / 50);
+	// a sale before the ledger's first listing proves the listing earlier
+	const early = bt.listingScore({ window: WINDOW, sales, bought: 30, firstListedMs: Date.parse('2026-11-19T00:00:00Z'), historyDays: listingHistory() });
+	assert.equal(early.firstListedDay, '2026-11-17');
+	assert.equal(early.firstListedSource, 'ledger');
+	const none = bt.listingScore({ window: WINDOW, sales: [], bought: 30, firstListedMs: null, historyDays: listingHistory() });
+	assert.deepEqual([none.firstListedDay, none.firstListedSource, none.listedDays, none.unlistedDays, none.shareWhileListed], [null, null, [], 5, null]);
+	// no history for the window: the days are known, the share is not
+	assert.equal(bt.listingScore({ window: WINDOW, sales, bought: 30, firstListedMs: null, historyDays: null }).shareWhileListed, null);
+});
+
+test('summarize and renderTable: share while listed, and the listed line says when the first sale stood in', () => {
+	const row = (over) => ({ block: 'quantity', ratio: 1, soldOut: false, windowDays: 5, ...over });
+	const s = bt.summarize([
+		row({ firstListedDay: '2026-11-16', firstListedSource: 'ledger', listedDays: ['2026-11-16', '2026-11-17'], unlistedDays: 1, daysToFirstListing: 2, shareWhileListed: 0.5 }),
+		row({ firstListedDay: '2026-11-17', firstListedSource: 'first sale', listedDays: ['2026-11-17'], unlistedDays: 2, daysToFirstListing: 3, shareWhileListed: 0.3 }),
+		row({ firstListedDay: null, firstListedSource: null, listedDays: [], unlistedDays: 5, daysToFirstListing: null, shareWhileListed: null })
+	]);
+	assert.equal(s.quantity.rows.find(m => m.metric === 'share while listed').n, 2);
+	assert.equal(s.quantity.listing.listed, 2);
+	assert.equal(s.quantity.listing.fromSale, 1);
+	const text = bt.renderTable(s).join('\n');
+	assert.match(text, /^listed: 2 of 3 copied rows listed inside the window; first listing median 2\.5 days after the copy; unlisted days median 2\.0 of the window \(5 days\); first sale stands in for the first listing on 1 rows \(the ledger gave none\)$/m);
+	assert.match(bt.renderTable(bt.summarize([])).join('\n'), /^listed: 0 of 0 copied rows listed inside the window; first listing median - days after the copy; unlisted days median - of the window$/m);
+});
+
+test('the guard: a re-estimate recommending under 1 unit is left out of the re-estimated sold ÷ recommended lines and counted', () => {
+	const quantity = { soldInWindow: 30, recommended: 20 };
+	const low = { recommended: 0.4, share: 0.8 };
+	assert.deepEqual(bt.decayScore(quantity, low), { decayRecommended: 0.4, decayRatioRecommended: null, decayLeftOut: true });
+	assert.deepEqual(bt.rateScore(quantity, low), { rateRecommended: 0.4, rateShare: 0.8, rateRatioRecommended: null, rateLeftOut: true });
+	assert.equal(bt.decayScore(quantity, { recommended: 1, share: 1 }).decayRatioRecommended, 30, 'exactly 1 unit stays');
+	assert.equal(bt.decayScore(quantity, null).decayLeftOut, false, 'no re-estimate is not a left-out row');
+	const points = [
+		{ block: 'quantity', ratio: 1, ratioRecommended: 1, ...bt.decayScore(quantity, low), ...bt.rateScore(quantity, low) },
+		{ block: 'quantity', ratio: 1, ratioRecommended: 1, ...bt.decayScore(quantity, { recommended: 15, share: 1 }), ...bt.rateScore(quantity, { recommended: 10, share: 1 }) }
+	];
+	const s = bt.summarize(points);
+	const by = (name) => s.quantity.rows.find(m => m.metric === name);
+	assert.deepEqual([by('sold ÷ recommended, rivals as decay (re-estimated)').n, by('sold ÷ recommended, rivals as decay (re-estimated)').mean], [1, 2]);
+	assert.deepEqual([by('sold ÷ recommended, rivals as a rate').n, by('sold ÷ recommended, rivals as a rate').mean], [1, 3]);
+	assert.deepEqual(s.quantity.leftOut, { decay: 1, rate: 1 });
+});
+
+test('runHadSpikeCap and estimateConfigOf: the run\'s own cap state; a run saved before the cap is estimated with the cap off', () => {
+	assert.equal(bt.runHadSpikeCap({ predictions: [{ recommendation: { dailyDemandModelUncapped: 12 } }], rows: [] }), true);
+	assert.equal(bt.runHadSpikeCap({ predictions: [{ recommendation: { dailyDemandModelUncapped: null } }, { dailyDemandModelUncapped: 3 }], rows: [] }), true, 'any prediction, beside the recommendation too');
+	assert.equal(bt.runHadSpikeCap({ predictions: [{ recommendation: { dailyDemandModelUncapped: null } }], rows: [{ recommendation: {} }] }), false);
+	assert.equal(bt.runHadSpikeCap({ rows: [{ recommendation: { dailyDemandModelUncapped: 7 } }] }), true, 'a run without predictions: its copied rows');
+	assert.equal(bt.runHadSpikeCap({ rows: [{}] }), false);
+	assert.equal(bt.runHadSpikeCap(null), false);
+	assert.equal(bt.estimateConfigOf(CONFIG, 5).SPIKE_CAP_MULTIPLE, undefined, 'the estimate\'s default cap');
+	assert.equal(bt.estimateConfigOf(CONFIG, 5, { spikeCapOff: true }).SPIKE_CAP_MULTIPLE, 0);
 });

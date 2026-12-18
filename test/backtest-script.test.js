@@ -269,13 +269,25 @@ test('a run scores the price rules, the quantity, the filters and the relists, f
 	// a day (0.41 × 8 ÷ 16 = 0.21), 50's is its model's 0.6 (0.40, as capped)
 	assert.match(text, /^market volume ÷ predicted demand, uncapped\s+2\s+0\.3\d\s+/m);
 	assert.match(text, /^sold out in the window: 1 of 2 \(0\.50\)$/m);
+	// the split by sold out: 34 sold the 10 units of the run's own lots by 2026-11-18 (sold out; 15 sold ÷ 20 recommended),
+	// 55 sold nothing (not sold out)
+	assert.match(text, /^sold ÷ recommended, sold out\s+1\s+0\.75\s+/m);
+	assert.match(text, /^sold ÷ recommended, not sold out\s+1\s+0\.00\s+/m);
+	assert.match(text, /^realized share, sold out\s+1\s+0\.91\s+/m, '15 ÷ 16.4');
+	assert.match(text, /^realized share, not sold out\s+1\s+0\.00\s+/m);
+	// share while listed: 34's order (issued 2026-11-15T08:00Z, in IVAN's snapshot) was up from the 15th and the 10 units of the
+	// run's lots were gone on the 18th, so the days are the 15th through the 18th: 10 units sold on the 18th ÷ (4 × 0.5 + 12 × 0.8)
+	// of the market's sell side on them; the 19th (5 units, after the sold-out day) is left out. 55 never listed.
+	assert.match(text, /^share while listed\s+1\s+0\.86\s+/m);
+	assert.match(text, /^listed: 1 of 2 copied rows listed inside the window; first listing median 1\.0 days after the copy; unlisted days median 1\.5 of the window \(5 days\)$/m);
+	assert.match(text, /^\s+share while listed = units sold on the days listed with stock/m);
 	// the same rows with the rivals as a re-price rate (RIVAL_MODEL 'rate'), from the context run A saved: type 34's only
 	// destination order was issued 2026-11-13T08:00Z, 25.5 h before the report (reportGeneratedAt 2026-11-14T09:30Z), so
 	// 1 / (2 x 1.0625 days) = 0.47 rivals and a share of 0.68 (the decay lines above keep their figures); run B's context
 	// was trimmed, so only 34 counts: n 1; the thin history recommends 1 unit, 15 sold ÷ 1
 	// the self-check: the same inputs under 'decay' against the saved recommendation. The fixture's saved 20 units are
 	// hand-made, not what the estimate gives on its one-row history (1 unit), so 34 does NOT reproduce: the check names it
-	assert.match(text, /^re-estimate check: 0 of 1 rows reproduce the saved recommendation under 'decay' \(0 within 1 unit\); not exact: 34 saved 20 vs 1$/m);
+	assert.match(text, /^re-estimate check: 0 of 1 rows reproduce the saved recommendation under 'decay' \(0 within 1 unit; cap off for 0 runs saved before it\); not exact: 34 saved 20 vs 1$/m);
 	assert.match(text, /^sold ÷ recommended, rivals as decay \(re-estimated\)\s+1\s+15\.00\s+15\.00\s+15\.00\s+15\.00$/m);
 	assert.match(text, /^rivals as a rate: 1 of the 2 scored copied rows estimated again/m);
 	assert.match(text, /^sold ÷ recommended, rivals as a rate\s+1\s+15\.00\s+15\.00\s+15\.00\s+15\.00$/m);
@@ -296,6 +308,26 @@ test('a run scores the price rules, the quantity, the filters and the relists, f
 	assert.match(text, /^predictions without the M4 fields \(listPriceMil, recentTradeCapMaxMil; capMax and capList skip them\): 2 of 7$/m);
 	assert.match(text, /^runs still inside the window \(not scored\): Jita-Amarr-2026-11-20T08:50:00\.000Z-cccccccccccccccc \(window ends 2026-11-25\)$/m);
 	assert.ok(!text.includes('secret-refresh'));
+});
+
+test('the re-estimate runs under the run\'s own cap state, and the first sale stands in for a listing the ledger does not hold', async (t) => {
+	const ctx = setup(t);
+	// run A saved before the spike cap: no uncapped figure anywhere in its predictions or rows
+	const file = path.join(ctx.dataDir, 'runs', `${RUNS[0].id}.json`);
+	const old = JSON.parse(fs.readFileSync(file, 'utf8'));
+	const strip = (entry) => ({ ...entry, recommendation: { ...entry.recommendation, dailyDemandModelUncapped: null, dailyDemandObservedUncapped: null } });
+	old.predictions = old.predictions.map(strip);
+	old.rows = old.rows.map(strip);
+	fs.writeFileSync(file, JSON.stringify(old) + '\n');
+	// and no open-order snapshot, so the ledger holds no listing of type 34 (the sales are what is left)
+	for (const id of [soldFixture.IVAN, soldFixture.GRANT]) fs.rmSync(path.join(ctx.dataDir, 'ledger', String(id), 'snapshots'), { recursive: true, force: true });
+	const code = await ctx.run([]);
+	assert.equal(code, 0, ctx.errors.join('\n'));
+	const text = ctx.text();
+	assert.match(text, /^re-estimate check: 0 of 1 rows reproduce the saved recommendation under 'decay' \(0 within 1 unit; cap off for 1 run saved before it\)/m);
+	// type 34's first sale is on the 18th (10 units, the sold-out day): that day alone is listed with stock
+	assert.match(text, /^listed: 1 of 2 copied rows listed inside the window; first listing median 4\.0 days after the copy; unlisted days median [\d.]+ of the window \(5 days\); first sale stands in for the first listing on 1 rows \(the ledger gave none\)$/m);
+	assert.match(text, /^share while listed\s+1\s+1\.00\s+/m, '10 units ÷ 9.6 of sell side that day, capped at 1');
 });
 
 test('--no-fetch reads only the stored history and writes nothing; --out keeps a copy of the report', async (t) => {
@@ -330,6 +362,6 @@ test('--horizon replaces each run\'s horizon and --rules narrows the price table
 	assert.match(text, /^rivals as a rate: 0 of the 0 scored copied rows/m);
 	assert.match(text, /^sold ÷ recommended, rivals as a rate\s+0\s+-\s+-\s+-\s+-$/m);
 	assert.match(text, /^predicted share, rivals as a rate\s+0\s+-\s+-\s+-\s+-$/m);
-	assert.match(text, /^re-estimate check: 0 of 0 rows reproduce the saved recommendation under 'decay' \(0 within 1 unit\)$/m);
+	assert.match(text, /^re-estimate check: 0 of 0 rows reproduce the saved recommendation under 'decay' \(0 within 1 unit; cap off for 0 runs saved before it\)$/m);
 	assert.match(text, /^sold ÷ recommended, rivals as decay \(re-estimated\)\s+0\s+-/m);
 });

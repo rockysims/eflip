@@ -166,6 +166,13 @@ the same command (the 2026-12-20 reminder). Read the demand ratio capped vs unca
 the quantity verdicts under `'rate'` vs `'decay'`; if `'rate'` wins, a small follow-up flips the
 default and lands the page words. Amend here.
 
+**Read 2026-12-18 (notes.md §14):** 'decay' stays live; 'rate' recommends more, not less. K is not
+readable until the post-cap runs score (2026-12-22/23). New finding: predicted share 0.83 vs realized
+0.27 median, relists under-predicted; the sold-out split is needed before sizing a change. Backtest
+follow-ups: the split by sold-out, the re-estimate check with the run's own cap state, a guard on the
+re-estimated means.
+
+
 ## Files
 
 `public/estimate.js`, `public/market-stats.js`, `public/export.js`, `public/export-persist.js`,
