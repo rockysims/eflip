@@ -284,3 +284,34 @@ Smoke test 2026-12-17 (scratchpad copy of this Mac's data, region book off, port
 7,765 reports, 638 rows; three rendered rows named a cut observed day, the help names 30 days, console
 errors only the page's cache-miss 404s. A split day reads fractional units (3.634), so the tooltip rounds
 them. P4.1's timing: 358 logs at a 30-day window compute in ~14 ms, so no cache.
+
+## 14. The backtest read (M3), 2026-12-18 04:38 UTC on the live machine
+
+62 runs since 2026-11-29, 40 scored, 188 copied rows with realized sales. What it says:
+
+- **'rate' vs 'decay'.** Re-estimated from the saved context, 'rate' recommends slightly MORE than
+  'decay' (sold ÷ recommended median 0.44 vs 0.50, same p75 0.67) and predicts the same share
+  (median 0.83 both; p25 0.68 vs 0.66). Rocky's report is slower turnover, so 'rate' moves the wrong
+  way, as the M2 noise analysis predicted for sellers idle 1–9 days. Decision: 'decay' stays live;
+  the 'rate' switch stays in the code for a later look, not as a candidate on this evidence.
+- **The share is the gap.** Predicted share 0.83 median (mean 0.79); realized 0.27 (mean 0.43).
+  Relists realized 0.017 of the sell price per unit (mean 0.040) against 0.012 predicted (mean 0.017).
+  Both say the same thing: more competition than the per-order model reads. Caveat: realized share is
+  sold ÷ the market's sell-side volume with sold-out rows included, and 86 of 188 rows sold out, so on
+  those the realized share is bounded by what he had, not by rivals. The split (rows that sold out vs
+  rows that did not) is not in the report yet; it is the next backtest line to add before any model
+  change is sized from this.
+- **K cannot be read yet.** "market volume ÷ predicted demand, uncapped" has n = 0: the scored runs
+  were saved before the cap fields existed (PR #1 live 2026-12-17). The capped line reads median
+  1.36 (p25 0.44, p75 4.33): the market sold more than the model's demand at the median, so the cap
+  is not starving the recommendation overall. Runs from 2026-12-17 on carry the fields; the first
+  are scorable 2026-12-22 noon UTC, all 22 open ones by 2026-12-23 noon.
+- **Re-estimate check:** 142 of 188 reproduce the saved recommendation under 'decay', 159 within 1
+  unit. The misses run lower (62572: saved 3742, re-estimated 2772), consistent with the re-estimate
+  applying the spike cap the saved run did not have; one runs slightly higher (5555 vs 5578), cause
+  not traced. The check should re-estimate with the saved run's own cap state (none before 12-17) to
+  be exact; and the re-estimated means (210.9) are swamped by a row whose re-estimate recommends ~0,
+  so those lines want a guard (recommended ≥ 1).
+- **Prices:** capMean (live) held in 73 % of copied rows, capMax 55 %, capList 45 %. Realized ÷
+  predicted profit per unit 0.95 median. The price side is fine.
+- **Quantity:** sold ÷ bought 0.67 median, 46 % sold out; sold ÷ recommended 0.50.
