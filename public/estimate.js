@@ -182,6 +182,31 @@
 
 	const recencyWeight = (age, halfLifeDays) => Math.pow(0.5, age / halfLifeDays);
 
+	// The one spike cap, in days: the biggest of `volumes` counts at most multiple x max(the second-biggest,
+	// floorUnits, 1). The floor is a baseline the runner-up is read against: the history model passes 0 (only
+	// its own days, with a 1-unit floor), the observed days pass the history model's (capped) daily demand, so
+	// a lone observed spree is cut against what the type usually sells. With fewer than two days and no floor
+	// there is no baseline, so no cap; with one day and a floor, the floor is the baseline. Equal top two cut
+	// nothing (a market that sells in big lumps stands), and only the biggest day can be cut. A non-finite or
+	// non-positive multiple turns the cap off. Returns the volumes as counted (a copy), the index of the cut
+	// day (-1 when none) and what it counts as (null when none).
+	const capDays = (volumes, floorUnits, multiple) => {
+		const counted = volumes.slice();
+		const none = { counted, cutIndex: -1, countedAs: null };
+		if (!(Number.isFinite(multiple) && multiple > 0) || volumes.length === 0) return none;
+		const floor = Number.isFinite(floorUnits) && floorUnits > 0 ? floorUnits : 0;
+		if (volumes.length < 2 && floor === 0) return none;
+		let top = 0;
+		for (let i = 1; i < volumes.length; i++) if (volumes[i] > volumes[top]) top = i;
+		let second = -Infinity;
+		for (let i = 0; i < volumes.length; i++) if (i !== top) second = Math.max(second, volumes[i]);
+		if (second === volumes[top]) return none;
+		const limit = multiple * Math.max(second, floor, 1);
+		if (!(volumes[top] > limit)) return none;
+		counted[top] = limit;
+		return { counted, cutIndex: top, countedAs: limit };
+	};
+
 	// Walks the destination history. Returns recency-weighted daily demand
 	// (units/day sold on the sell side on profitable days), the number of
 	// profitable days and the per-day sell prices of those days (oldest first).
@@ -242,25 +267,13 @@
 			}
 		}
 
-		//The spike cap. Among the profitable days the biggest high-side volume counts at most
-		//SPIKE_CAP_MULTIPLE x the second-biggest: one day is not demand, two big days are. With fewer than two
-		//profitable days there is no runner-up, so no cap; equal top two means nothing to cut; only the biggest
-		//day can ever be cut, since every other day is at most the runner-up. The runner-up is read as at least
-		//one unit, so the cap is never below SPIKE_CAP_MULTIPLE units: a lone day of a few units on a quiet type
-		//stands, a lone day of thousands counts as a few.
-		let spikeIndex = -1;
-		let cappedVolume = 0;
-		if (Number.isFinite(c.SPIKE_CAP_MULTIPLE) && c.SPIKE_CAP_MULTIPLE > 0 && profitableDays.length >= 2) {
-			let top = 0;
-			for (let i = 1; i < profitableDays.length; i++) if (profitableDays[i].highVolume > profitableDays[top].highVolume) top = i;
-			let second = -Infinity;
-			for (let i = 0; i < profitableDays.length; i++) if (i !== top) second = Math.max(second, profitableDays[i].highVolume);
-			const limit = c.SPIKE_CAP_MULTIPLE * Math.max(1, second);
-			if (profitableDays[top].highVolume > limit) {
-				spikeIndex = top;
-				cappedVolume = limit;
-			}
-		}
+		//The spike cap (capDays with no floor). Among the profitable days the biggest high-side volume counts at
+		//most SPIKE_CAP_MULTIPLE x the second-biggest: one day is not demand, two big days are. With fewer than
+		//two profitable days there is no runner-up, so no cap; equal top two means nothing to cut; only the
+		//biggest day can ever be cut, since every other day is at most the runner-up. The runner-up is read as at
+		//least one unit, so the cap is never below SPIKE_CAP_MULTIPLE units: a lone day of a few units on a quiet
+		//type stands, a lone day of thousands counts as a few.
+		const { cutIndex: spikeIndex, countedAs: cappedVolume } = capDays(profitableDays.map(d => d.highVolume), 0, c.SPIKE_CAP_MULTIPLE);
 
 		let weightedVolume = 0;
 		let weightedVolumeUncapped = 0;
@@ -345,13 +358,22 @@
 	//   observed: what the destination's book log saw for this type (public/market-stats.js computeMarketStats's
 	//     answer; the page gets it from POST /api/market-stats), or null. It is blended in by covered time
 	//     (plan: planning/2026-11-25-export-history-columns, decisions 1 and 4): daily demand =
-	//     fV x fillsPerDay + (1 - fV) x the history model, rivals = fE x (undercutsPerDay / REPRICES_PER_RIVAL_PER_DAY)
+	//     fV x the observed demand + (1 - fV) x the history model, rivals = fE x (undercutsPerDay / REPRICES_PER_RIVAL_PER_DAY)
 	//     + (1 - fE) x the per-order model, where fV and fE are the volume and events coverage fractions. Under
 	//     RIVAL_MODEL 'rate' both parts are re-price rates a day (undercutsPerDay as it is, the model the orders'
 	//     rates read off their idle times), blended the same way and then divided by OUR_REPRICES_PER_DAY. A null
 	//     rate (nothing to blend) or a fraction of 0 leaves the model's figure; without `observed` every number
-	//     is the model's. The model's demand has the biggest day capped at SPIKE_CAP_MULTIPLE x the runner-up (calcDemand), and
-	//     observed.fillsPerDay is expected to be capped the same way, so the blend is of capped figures. Never mutated.
+	//     is the model's. The model's demand has the biggest day capped at SPIKE_CAP_MULTIPLE x the runner-up (calcDemand).
+	//     The observed demand reads observed.fillsByDay, the book log's fills per UTC day over the stats' volume
+	//     window (30 days, the history model's span, whatever the horizon; fV is covered days / 30), oldest first
+	//     as { date, units, coveredHours }: the biggest day is capped by the same rule (capDays), its runner-up
+	//     read as at least the history model's capped daily demand, so a one-day spree on a type with few other
+	//     observed days is cut against what the type usually sells; then each day is weighted by the history
+	//     model's recency weight (half-life RECENCY_HALF_LIFE_DAYS, age 0 read as 1), and the demand is the
+	//     weighted units over the weighted covered days (coveredHours / 24), so a partly covered day counts at
+	//     its own rate. Without fillsByDay (an older stats answer) the observed demand is observed.fillsPerDay as
+	//     given, with fillsPerDayUncapped and fillSpike passed through as they were. (plan 2026-12-10, M4.)
+	//     Never mutated.
 	// Returns a report object, or null when there is nothing to buy (no source
 	// sell orders) or the calculation fails (the reason is logged). A recommendation of 0 units is shown
 	// as 1 unit from the cheapest source order (report.floored), filtered as 'nothing to buy'.
@@ -388,7 +410,38 @@
 			};
 			const fV = coverageFraction('volume');
 			const fE = coverageFraction('events');
-			const dailyDemandObserved = observed && Number.isFinite(observed.fillsPerDay) ? observed.fillsPerDay : null;
+			//the observed demand: by day when the stats give the days (M4), else the stats' own figure as it was
+			let dailyDemandObserved = null;
+			let dailyDemandObservedUncapped = null;
+			let fillSpike = null;
+			if (observed && Array.isArray(observed.fillsByDay) && observed.fillsByDay.length > 0) {
+				const days = observed.fillsByDay
+					.filter(d => d && typeof d.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.date))
+					.map(d => ({
+						date: d.date,
+						units: Number.isFinite(d.units) && d.units > 0 ? d.units : 0,
+						coveredHours: Number.isFinite(d.coveredHours) && d.coveredHours > 0 ? d.coveredHours : 0
+					}));
+				const { counted, cutIndex, countedAs } = capDays(days.map(d => d.units), dailyDemandModel, c.SPIKE_CAP_MULTIPLE);
+				let weightedUnits = 0;
+				let weightedUnitsUncapped = 0;
+				let weightedDays = 0;
+				days.forEach((d, i) => {
+					const w = recencyWeight(Math.max(1, dayAge(d.date, now)), c.RECENCY_HALF_LIFE_DAYS);
+					weightedUnits += w * counted[i];
+					weightedUnitsUncapped += w * d.units;
+					weightedDays += w * d.coveredHours / 24;
+				});
+				if (weightedDays > 0) {
+					dailyDemandObserved = weightedUnits / weightedDays;
+					dailyDemandObservedUncapped = weightedUnitsUncapped / weightedDays;
+				}
+				if (cutIndex >= 0) fillSpike = { date: days[cutIndex].date, units: days[cutIndex].units, countedAs: Math.round(countedAs) };
+			} else if (observed) {
+				dailyDemandObserved = Number.isFinite(observed.fillsPerDay) ? observed.fillsPerDay : null;
+				dailyDemandObservedUncapped = Number.isFinite(observed.fillsPerDayUncapped) ? observed.fillsPerDayUncapped : null;
+				fillSpike = observed.fillSpike || null;
+			}
 			const dailyDemand = dailyDemandObserved !== null && fV > 0
 				? fV * dailyDemandObserved + (1 - fV) * dailyDemandModel
 				: dailyDemandModel;
@@ -674,8 +727,11 @@
 				//the same without the spike cap, and the day the cap cut (null when none): the page can say what moved
 				dailyDemandModelUncapped: round2(dailyDemandModelUncapped),
 				demandSpike,
-				dailyDemandObservedUncapped: observed && Number.isFinite(observed.fillsPerDayUncapped) ? round2(observed.fillsPerDayUncapped) : null,
-				fillSpike: observed && observed.fillSpike ? observed.fillSpike : null,
+				//the observed demand without the cap, and the observed day the cap cut, { date, units, countedAs }
+				//(its runner-up read as at least dailyDemandModel), null when none. From an older stats answer
+				//(no fillsByDay) both are what the stats gave (fillsPerDayUncapped, fillSpike as it came).
+				dailyDemandObservedUncapped: dailyDemandObservedUncapped === null ? null : round2(dailyDemandObservedUncapped),
+				fillSpike,
 				dailyDemandObserved: dailyDemandObserved === null ? null : round2(dailyDemandObserved),
 				rivalsModel: round2(rivalsModel),
 				rivalsObserved: rivalsObserved === null ? null : round2(rivalsObserved),
@@ -800,6 +856,6 @@
 		getOrdinaryPrice,
 		typicalOrdersPerDay,
 		// exposed for tests
-		_internal: { roundNonZero, roundMils, avg, dayAge, recencyWeight }
+		_internal: { roundNonZero, roundMils, avg, dayAge, recencyWeight, capDays }
 	};
 });

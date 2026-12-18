@@ -98,17 +98,16 @@ test('one sample: coverage 0, every rate null', () => {
 	assert.deepEqual(computeMarketStats({ log, stationId: STATION, now: at(1) }), {
 		coverage: {
 			windowDays: 3, samples: 1, medianGapHours: null, maxGapHours: null, from: at(-72), to: at(0),
-			events: { gapHours: 12, coveredDays: 0, fraction: 0 },
-			volume: { gapHours: 24, coveredDays: 0, fraction: 0 }
+			events: { windowDays: 3, gapHours: 12, coveredDays: 0, fraction: 0 },
+			volume: { windowDays: 3, gapHours: 24, coveredDays: 0, fraction: 0 }
 		},
 		repriceEvents: 0,
 		avgDaysIdle: null,
 		censored: false,
 		undercutsPerDay: null,
 		fillsPerDay: null,
-		fillsPerDayUncapped: null,
+		fillsByDay: [],
 		vanishedUnitsPerDay: null,
-		fillSpike: null,
 		stockTrendPerDay: null
 	});
 });
@@ -117,21 +116,19 @@ test('one sample: coverage 0, every rate null', () => {
 
 test('hourly over 5 days, ordersPerDay 4 (events gap 3 h): re-prices, undercuts and fills over a 3-day window', () => {
 	const result = stats(hourlyLog(), { ordersPerDay: 4 });
-	const { stockTrendPerDay, ...rest } = result;
+	const { stockTrendPerDay, fillsByDay, ...rest } = result;
 	assert.deepEqual(rest, {
 		coverage: {
 			windowDays: 3, samples: 73, medianGapHours: 1, maxGapHours: 1, from: at(48), to: at(120),
-			events: { gapHours: 3, coveredDays: 3, fraction: 1 },
-			volume: { gapHours: 24, coveredDays: 3, fraction: 1 }
+			events: { windowDays: 3, gapHours: 3, coveredDays: 3, fraction: 1 },
+			volume: { windowDays: 3, gapHours: 24, coveredDays: 3, fraction: 1 }
 		},
 		repriceEvents: 6, // A at 54, 66, 78, 90, 102, 114; C is out of band, B never re-prices
 		avgDaysIdle: 0.5,
 		censored: false,
 		undercutsPerDay: 1, // A to 99 under B's 100 at 54, 78, 102
 		fillsPerDay: 6, // B: one unit every 4 h, 18 in the window
-		fillsPerDayUncapped: 6,
-		vanishedUnitsPerDay: 0,
-		fillSpike: null
+		vanishedUnitsPerDay: 0
 	});
 	// In-band volume is A's 10 plus B's falling stock (C is out of band): about -6 a day.
 	assert.ok(stockTrendPerDay < 0);
@@ -142,7 +139,7 @@ test('the same log at ordersPerDay 48 (events gap 15 min): no events coverage, v
 	const log = hourlyLog();
 	const slow = stats(log, { ordersPerDay: 4 });
 	const busy = stats(log, { ordersPerDay: 48 });
-	assert.deepEqual(busy.coverage.events, { gapHours: 0.25, coveredDays: 0, fraction: 0 });
+	assert.deepEqual(busy.coverage.events, { windowDays: 3, gapHours: 0.25, coveredDays: 0, fraction: 0 });
 	assert.deepEqual(busy.coverage.volume, slow.coverage.volume);
 	assert.equal(busy.repriceEvents, 0);
 	assert.equal(busy.avgDaysIdle, null);
@@ -173,8 +170,8 @@ test('a 10 h gap shrinks events coverage, not volume coverage; no event in the g
 	assert.equal(result.coverage.samples, 64);
 	assert.equal(result.coverage.medianGapHours, 1);
 	assert.equal(result.coverage.maxGapHours, 10);
-	assert.deepEqual(result.coverage.events, { gapHours: 3, coveredDays: 2.5833, fraction: 0.8611 }); // 62 h of 72
-	assert.deepEqual(result.coverage.volume, { gapHours: 24, coveredDays: 3, fraction: 1 });
+	assert.deepEqual(result.coverage.events, { windowDays: 3, gapHours: 3, coveredDays: 2.5833, fraction: 0.8611 }); // 62 h of 72
+	assert.deepEqual(result.coverage.volume, { windowDays: 3, gapHours: 24, coveredDays: 3, fraction: 1 });
 	assert.equal(result.repriceEvents, 5);
 	assert.equal(result.avgDaysIdle, 0.5167); // (62 / 24) / 5
 	assert.equal(result.undercutsPerDay, 0.7742); // 2 / (62 / 24): 54 and 102, not 78
@@ -197,7 +194,7 @@ test('windowDays and now clip the window: only samples in [to - windowDays, to] 
 	const oneDay = stats(log, { ordersPerDay: 4, windowDays: 1 });
 	assert.equal(oneDay.coverage.samples, 25);
 	assert.equal(oneDay.coverage.from, at(96));
-	assert.deepEqual(oneDay.coverage.events, { gapHours: 3, coveredDays: 1, fraction: 1 });
+	assert.deepEqual(oneDay.coverage.events, { windowDays: 1, gapHours: 3, coveredDays: 1, fraction: 1 });
 	assert.equal(oneDay.repriceEvents, 2); // 102, 114
 	assert.equal(oneDay.avgDaysIdle, 0.5);
 	assert.equal(oneDay.undercutsPerDay, 1); // 102
@@ -209,7 +206,7 @@ test('windowDays and now clip the window: only samples in [to - windowDays, to] 
 	assert.equal(early.coverage.to, at(60));
 	assert.equal(early.coverage.from, at(-12));
 	assert.equal(early.coverage.samples, 61);
-	assert.deepEqual(early.coverage.events, { gapHours: 3, coveredDays: 2.5, fraction: 0.8333 });
+	assert.deepEqual(early.coverage.events, { windowDays: 3, gapHours: 3, coveredDays: 2.5, fraction: 0.8333 });
 	assert.equal(early.repriceEvents, 5); // 6, 18, 30, 42, 54
 	assert.equal(early.avgDaysIdle, 0.5);
 	assert.equal(early.undercutsPerDay, 1.2); // 6, 30, 54 over 2.5 days
@@ -237,8 +234,8 @@ test('fills are drops of orders present in both samples; a vanished order counts
 		order(3, { firstSeen: 12, lastSeen: 24, path: [[12, 98, 8]] })
 	]);
 	const result = computeMarketStats({ log, stationId: STATION, now: at(24), windowDays: 1 });
-	assert.deepEqual(result.coverage.events, { gapHours: 12, coveredDays: 1, fraction: 1 }); // 12 h apart is within a 12 h gap
-	assert.deepEqual(result.coverage.volume, { gapHours: 24, coveredDays: 1, fraction: 1 });
+	assert.deepEqual(result.coverage.events, { windowDays: 1, gapHours: 12, coveredDays: 1, fraction: 1 }); // 12 h apart is within a 12 h gap
+	assert.deepEqual(result.coverage.volume, { windowDays: 1, gapHours: 24, coveredDays: 1, fraction: 1 });
 	assert.equal(result.fillsPerDay, 6);
 	assert.equal(result.vanishedUnitsPerDay, 5);
 	assert.equal(result.repriceEvents, 0);
@@ -262,101 +259,109 @@ test('a stored: false sample saw the book unchanged: orders stay present until a
 	const after = computeMarketStats({ log, stationId: STATION, now: at(4) });
 	assert.equal(after.coverage.volume.coveredDays, 0.1667); // 4 h
 	assert.equal(after.vanishedUnitsPerDay, 30); // 5 units over 4 h
-	// the 3 units fall in one of the four pairs and the others fill 0: the runner-up reads as 1 unit, so the
-	// cap is 3 and a lone fill of 3 stands
 	assert.equal(after.fillsPerDay, 18); // 3 units over 4 h
-	assert.equal(after.fillsPerDayUncapped, 18);
-	assert.equal(after.fillSpike, null);
 });
 
-// ---- the spike cap
+// ---- fillsByDay and the two windows
 
 // One order at the station whose volumeRemain falls by drops[i] between hour i and hour i + 1.
-const dropLog = (drops, { stored = true } = {}) => {
+const dropLog = (drops) => {
 	const volumes = [10000];
 	for (const d of drops) volumes.push(volumes[volumes.length - 1] - d);
-	const hours = volumes.map((_, h) => h);
-	return bookLog(hours.map(h => sample(h, stored)), [
-		order(1, { firstSeen: 0, lastSeen: hours.length - 1, path: volumes.map((v, h) => [h, 100, v]) })
+	return bookLog(volumes.map((_, h) => sample(h)), [
+		order(1, { firstSeen: 0, lastSeen: volumes.length - 1, path: volumes.map((v, h) => [h, 100, v]) })
 	]);
 };
-const dropStats = (drops, options = {}) => computeMarketStats({ log: dropLog(drops), stationId: STATION, now: at(drops.length), windowDays: 1, ...options });
 
-test('spike cap: one big pair among small ones counts at most 3 x the runner-up', () => {
-	// Pairs 0-1 .. 5-6 drop 2, 0, 300, 5, 3, 1; covered time is 6 h = 0.25 days.
-	const drops = [2, 0, 300, 5, 3, 1];
-	const result = dropStats(drops);
-	assert.equal(result.coverage.volume.coveredDays, 0.25);
-	assert.equal(result.fillsPerDayUncapped, 1244); // 311 units / 0.25 days
-	assert.equal(result.fillsPerDay, 104); // 2 + 0 + 15 + 5 + 3 + 1 = 26 units / 0.25 days
-	assert.deepEqual(result.fillSpike, { from: at(2), to: at(3), units: 300, countedAs: 15 });
-	assert.equal(result.vanishedUnitsPerDay, 0);
+test('fillsByDay: fills of one hourly pair inside one day make one entry with that hour covered', () => {
+	const log = bookLog([sample(1), sample(2)], [order(1, { firstSeen: 1, lastSeen: 2, path: [[1, 100, 50], [2, 100, 42]] })]);
+	const result = computeMarketStats({ log, stationId: STATION, now: at(2), windowDays: 1 });
+	assert.deepEqual(result.fillsByDay, [{ date: '2026-11-01', units: 8, coveredHours: 1 }]);
+	assert.equal(result.fillsPerDay, 192); // 8 units / (1 h)
 });
 
-test('spike cap: two big pairs both stand (the biggest is within 3 x the runner-up)', () => {
-	const result = dropStats([2, 300, 5, 280, 1]);
-	assert.equal(result.fillSpike, null);
-	assert.equal(result.fillsPerDay, result.fillsPerDayUncapped);
-	assert.equal(result.fillsPerDay, round(588 / (5 / 24)));
-	// equal biggest pairs are not cut either
-	assert.equal(dropStats([4, 100, 100, 4]).fillSpike, null);
-	// exactly 3 x the runner-up is not cut; one unit more is
-	assert.equal(dropStats([5, 15, 1]).fillSpike, null);
-	assert.deepEqual(dropStats([5, 16, 1]).fillSpike, { from: at(1), to: at(2), units: 16, countedAs: 15 });
-});
-
-test('spike cap: the runner-up reads as at least one unit, so a lone fill counts at most 3 units, never 0', () => {
-	const lone = dropStats([0, 0, 300, 0, 0, 0]);
-	assert.equal(lone.fillSpike.countedAs, 3);
-	assert.equal(lone.fillSpike.units, 300);
-	assert.equal(lone.fillsPerDay, 12); // 3 units over 0.25 days
-	assert.equal(lone.fillsPerDayUncapped, 1200);
-	const small = dropStats([0, 0, 3, 0, 0, 0]);
-	assert.equal(small.fillSpike, null, 'a lone 3 is within the floor');
-	assert.equal(small.fillsPerDay, 12);
-	const four = dropStats([0, 0, 4, 0, 0, 0]);
-	assert.equal(four.fillSpike.countedAs, 3, 'a lone 4 is cut to the floor');
-});
-
-test('spike cap: a window with one covered pair is never capped', () => {
-	const result = dropStats([500]);
-	assert.equal(result.fillSpike, null);
-	assert.equal(result.fillsPerDay, 12000); // 500 units / (1 h = 1/24 day)
-	assert.equal(result.fillsPerDayUncapped, 12000);
-	// two samples more than the volume gap apart cover nothing: the other pair is not covered, so still one pair
-	const log = bookLog([sample(0), sample(1), sample(30)], [order(1, { firstSeen: 0, lastSeen: 30, path: [[0, 100, 1000], [1, 100, 500], [30, 100, 0]] })]);
-	const gappy = computeMarketStats({ log, stationId: STATION, now: at(30), windowDays: 3 });
-	assert.equal(gappy.fillSpike, null);
-	assert.equal(gappy.fillsPerDay, 12000);
-});
-
-test('spike cap: spikeCapMultiple 0 (or non-finite) gives the uncapped figures; the multiple is the option', () => {
-	const drops = [2, 0, 300, 5, 3, 1];
-	for (const off of [0, -1, NaN, Infinity]) {
-		const result = dropStats(drops, { spikeCapMultiple: off });
-		assert.equal(result.fillsPerDay, 1244, `multiple ${off}`);
-		assert.equal(result.fillsPerDayUncapped, 1244);
-		assert.equal(result.fillSpike, null);
-	}
-	// the default is 3: the same as passing it
-	assert.deepEqual(dropStats(drops), dropStats(drops, { spikeCapMultiple: 3 }));
-	// a multiple of 10 counts the spike as 50 units
-	const ten = dropStats(drops, { spikeCapMultiple: 10 });
-	assert.deepEqual(ten.fillSpike, { from: at(2), to: at(3), units: 300, countedAs: 50 });
-	assert.equal(ten.fillsPerDay, round(61 / 0.25));
-	// every figure but the cap's own matches
-	const { fillsPerDay, fillSpike, ...capped } = dropStats(drops);
-	const { fillsPerDay: f0, fillSpike: s0, ...uncapped } = dropStats(drops, { spikeCapMultiple: 0 });
-	assert.deepEqual(capped, uncapped);
-});
-
-test('spike cap: pairs are compared in raw units, whatever their length (a five-minute pair beside hourly ones)', () => {
-	// Hourly samples drop 4 each; a 5-minute pair drops 40 (10 x the hourly pairs, 480 x per hour).
-	const log = bookLog([sample(0), sample(1), sample(2), sample(2 + 1 / 12), sample(3)], [
-		order(1, { firstSeen: 0, lastSeen: 3, path: [[0, 100, 1000], [1, 100, 996], [2, 100, 992], [2 + 1 / 12, 100, 952], [3, 100, 948]] })
+test('fillsByDay: a pair from 23:30 to 00:30 splits its units and time evenly across the two days', () => {
+	const log = bookLog([sample(23.5), sample(24.5)], [order(1, { firstSeen: 23.5, lastSeen: 24.5, path: [[23.5, 100, 50], [24.5, 100, 40]] })]);
+	const result = computeMarketStats({ log, stationId: STATION, now: at(24.5), windowDays: 2 });
+	assert.deepEqual(result.fillsByDay, [
+		{ date: '2026-11-01', units: 5, coveredHours: 0.5 },
+		{ date: '2026-11-02', units: 5, coveredHours: 0.5 }
 	]);
-	const result = computeMarketStats({ log, stationId: STATION, now: at(3), windowDays: 1 });
-	assert.deepEqual(result.fillSpike, { from: at(2), to: at(2 + 1 / 12), units: 40, countedAs: 12 });
+});
+
+test('fillsByDay: a pair across several midnights splits by time; a day with covered time and no fills reads 0 units', () => {
+	// 22:00 on the 1st to 02:00 on the 3rd is 28 h, within a 30-hour gap only if we allow it: volume gap is 24 h, so use two pairs.
+	const log = bookLog([sample(22), sample(46), sample(50)], [order(1, { firstSeen: 22, lastSeen: 50, path: [[22, 100, 100], [46, 100, 76], [50, 100, 76]] })]);
+	const result = computeMarketStats({ log, stationId: STATION, now: at(50), windowDays: 3 });
+	assert.deepEqual(result.fillsByDay, [
+		{ date: '2026-11-01', units: 2, coveredHours: 2 },
+		{ date: '2026-11-02', units: 22, coveredHours: 24 },
+		{ date: '2026-11-03', units: 0, coveredHours: 2 }
+	]);
+});
+
+test('fillsByDay: a day with no covered time is absent; a sample older than both windows is not in it', () => {
+	// hours 0-1 covered, then a 40 h gap (not covered), then hours 41-42
+	const log = bookLog([sample(0), sample(1), sample(41), sample(42)], [
+		order(1, { firstSeen: 0, lastSeen: 42, path: [[0, 100, 100], [1, 100, 90], [41, 100, 80], [42, 100, 70]] })
+	]);
+	const result = computeMarketStats({ log, stationId: STATION, now: at(42), windowDays: 3 });
+	assert.deepEqual(result.fillsByDay.map(d => d.date), ['2026-11-01', '2026-11-02']);
+	// a one-day window ending at hour 42 leaves out the hour 0-1 pair
+	const short = computeMarketStats({ log, stationId: STATION, now: at(42), windowDays: 1 });
+	assert.deepEqual(short.fillsByDay, [{ date: '2026-11-02', units: 10, coveredHours: 1 }]);
+	assert.equal(short.coverage.samples, 2);
+});
+
+test('two windows: events over 1 day, volume over 2 days; both end at the newest sample', () => {
+	// hourly samples over hours 0..48; one order loses 2 units an hour; A re-prices every 6 h
+	const hours = range(0, 48);
+	const log = bookLog(hours.map(h => sample(h)), [
+		order(1, { firstSeen: 0, lastSeen: 48, path: hours.map(h => [h, 100, 1000 - 2 * h]) }),
+		order(2, { firstSeen: 0, lastSeen: 48, path: hours.filter(h => h % 6 === 0).map(h => [h, 90 + (h / 6) % 2, 5]) })
+	]);
+	const both = computeMarketStats({ log, stationId: STATION, now: at(48), windowDays: 1, volumeWindowDays: 2, ordersPerDay: 4 });
+	assert.equal(both.coverage.windowDays, 1);
+	assert.deepEqual([both.coverage.events.windowDays, both.coverage.events.coveredDays, both.coverage.events.fraction], [1, 1, 1]);
+	assert.deepEqual([both.coverage.volume.windowDays, both.coverage.volume.coveredDays, both.coverage.volume.fraction], [2, 2, 1]);
+	assert.equal(both.coverage.samples, 25, 'the samples of the events window');
+	assert.equal(both.coverage.from, at(24));
+	assert.equal(both.fillsPerDay, 48); // 96 units over 2 days
+	assert.deepEqual(both.fillsByDay.map(d => d.date), ['2026-11-01', '2026-11-02']); // ends exactly at midnight
+	// the events figures equal those of a plain 1-day window
+	const plain = computeMarketStats({ log, stationId: STATION, now: at(48), windowDays: 1, ordersPerDay: 4 });
+	for (const key of ['repriceEvents', 'avgDaysIdle', 'censored', 'undercutsPerDay']) assert.equal(both[key], plain[key], key);
+	assert.deepEqual(both.coverage.events, plain.coverage.events);
+	assert.equal(plain.fillsPerDay, 48);
+	// and the volume figures those of a plain 2-day window
+	const wide = computeMarketStats({ log, stationId: STATION, now: at(48), windowDays: 2, ordersPerDay: 4 });
+	for (const key of ['fillsPerDay', 'fillsByDay', 'vanishedUnitsPerDay', 'stockTrendPerDay']) assert.deepEqual(both[key], wide[key], key);
+	assert.deepEqual(both.coverage.volume, wide.coverage.volume);
+	assert.ok(both.repriceEvents < wide.repriceEvents, 'the events window is the shorter one');
+});
+
+test('volumeWindowDays defaults to windowDays and is validated like it', () => {
+	const log = dropLog([1, 2, 3]);
+	const base = { log, stationId: STATION, now: at(3), windowDays: 1 };
+	assert.deepEqual(computeMarketStats(base), computeMarketStats({ ...base, volumeWindowDays: 1 }));
+	for (const bad of [0, -1, NaN, Infinity]) assert.throws(() => computeMarketStats({ ...base, volumeWindowDays: bad }), RangeError);
+});
+
+test('fillsByDay: units x 24 / covered hours equals fillsPerDay on a multi-day fixture', () => {
+	const result = computeMarketStats({ log: hourlyLog({ hours: range(0, 100) }), stationId: STATION, now: at(100), windowDays: 4 });
+	const units = result.fillsByDay.reduce((sum, d) => sum + d.units, 0);
+	const hours = result.fillsByDay.reduce((sum, d) => sum + d.coveredHours, 0);
+	assert.ok(result.fillsByDay.length >= 4);
+	assert.ok(units > 0);
+	approx(units * 24 / hours, result.fillsPerDay, 1e-3);
+});
+
+test('no spike cap here: one big pair among small ones counts in full (the estimate caps by day)', () => {
+	const result = computeMarketStats({ log: dropLog([2, 0, 300, 5, 3, 1]), stationId: STATION, now: at(6), windowDays: 1 });
+	assert.equal(result.fillsPerDay, 1244); // 311 units / 0.25 days
+	assert.deepEqual(result.fillsByDay, [{ date: '2026-11-01', units: 311, coveredHours: 6 }]);
+	assert.equal('fillSpike' in result || 'fillsPerDayUncapped' in result, false);
+	assert.equal(result.vanishedUnitsPerDay, 0);
 });
 
 // ---- stock trend
