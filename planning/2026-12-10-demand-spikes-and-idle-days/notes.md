@@ -232,3 +232,33 @@ from master 2a777d4; goes to master by its own PR.
   "re-estimate check" header (how many reproduce the saved recommendation under 'decay'); whether
   real rows reproduce is unverified on this Mac (no saved runs here): read that line first on the
   live machine. The new metric lines sit after the existing seven (test indexes), not interleaved.
+
+## 12. Rocky's report (2026-12-17): a 3,000-unit day still recommends 2,649
+
+"one recent day with around 3000 sales and a history of much smaller, fairly regular sales before
+but only around 50 units per day, and yet the recommended amount to export is around 2649. Does the
+single day spike get kept in full because the other 4 days around it ... have 0 sales? Also, if
+configured for 5 days, does that mean only 5 days of history is considered?"
+
+Facts on 2026-12-17: PR #1 is open, master is still 2a777d4, so the live machine has NO cap yet.
+With the PR as it stands:
+
+- History side (30 days considered, half-life 30): the 3,000 day is compared with the next-biggest
+  of the 30 days (≈ 50), counted as 150. The 30-day model would read ≈ 55/day. Fine.
+- Observed side: the book log's fills over max(days to clear, 3) = 5 days. The 3,000 units sold
+  across one day of hourly samples, so no single sample PAIR dwarfs the next (each ≈ 125 units):
+  the per-pair cap does not bite. fillsPerDay ≈ 3,000 ÷ 5 + 50 ≈ 650. With the region book on the
+  log covers the whole window, fV ≈ 1, so the blend is ≈ 100 % observed and the 30-day model (and
+  its cap) is displaced. 650 × share ≈ 0.8 × 5 days ≈ 2,600. That is the 2,649.
+
+So: Q1, the history cap does not depend on the neighbouring days (it compares against the best
+other day in 30), but the observed fills do, and that side carried the day in full. Q2: the history
+model reads 30 days; the observed demand reads max(days to clear, 3) days, and with full coverage
+it replaces the model, so in effect yes, the demand was the last 5 days of fills (decision 4 of
+2026-11-25, which blends by covered share of that window). The fills cap per sample pair (P1.1b)
+was the wrong grain: a spree spans many pairs.
+
+Fix: M4 below. One rule on both sides, in days: a day counts at most K × the next-biggest day,
+the observed days read against the history model's day as the floor of the runner-up; and the
+observed DEMAND window becomes 14 days (events, i.e. avg days idle and rivals, keep max(days to
+clear, 3)), so a 5-day horizon no longer means 5 days of demand evidence.
