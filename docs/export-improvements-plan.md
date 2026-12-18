@@ -732,6 +732,23 @@ Fixtures are small hand-written order/history arrays.
     saves no clock, `COST_LIMIT` or `isAlwaysShow`, so a mismatch there is read
     before the comparison is.
 
+    **The read of 2026-12-18 changed those lines** (planning/2026-12-10-demand-spikes-and-idle-days,
+    notes.md §14-15). The re-estimate now follows the run's own spike-cap state: a
+    run whose predictions carry `dailyDemandModelUncapped` had the cap and is
+    estimated with it; an older run is estimated with `SPIKE_CAP_MULTIPLE: 0`
+    (cap off), so "re-estimate check" is exact for runs saved before the cap and
+    says "cap off for N runs saved before it". A re-estimated recommendation under
+    1 unit is left out of the two re-estimated "sold ÷ recommended" lines (it made
+    the means about 211) and the count is on the "rivals as a rate" line. The
+    realized share is split: "realized share" and "sold ÷ recommended" for rows
+    that sold out and rows that did not, and "share while listed", the units sold
+    on the days listed with stock ÷ the market's sell-side volume on the same days
+    (days before the first listing, from the ledger's order log, orders history and
+    snapshots, with the first sale standing in when it holds none, and days after
+    the sold-out day left out), with a "listed:" line for how late the first
+    listing came. Only that last figure measures the rivals model; the others are
+    bounded by what was for sale and when.
+
 21. **The observed demand by day, over 30 days** (2026-12-17;
     planning/2026-12-10-demand-spikes-and-idle-days, M4). Rocky's report, in his
     words: "one recent day with around 3000 sales and a history of much smaller,

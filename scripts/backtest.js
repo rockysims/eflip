@@ -19,6 +19,11 @@
 // answer is recent enough to cover every window that needs it, else from one public ESI request through lib/esi.js,
 // which stores the answer raw before it is used and honours Expires and the rate limits (the request count is in
 // the header). A run whose window has not ended is listed and not scored.
+// Each copied row's window is split into days before the first listing, days listed with stock and days after the sold-out
+// day, with the share on the listed-with-stock days alone ("share while listed"). The first listing is the earliest issue
+// date of a sell order of the type at the destination, from the pooled characters' order log (ledger/<id>/order-log.json),
+// their orders-history rows and their snapshots, among the orders still up at the copy; where the ledger holds none, the
+// first sale stands in and the report says so.
 // The quantity block also scores each copied row's recommendation and share estimated again with the rivals read as
 // a re-price rate (RIVAL_MODEL 'rate', from the market context the run saved), under the saved 'decay' figures.
 // What it writes: the raw history it fetches and the ESI client's own bookkeeping (data/esi-cache), both inside the
@@ -216,13 +221,65 @@ const realizedForRun = ({ run, window, inputs, ids, nowMs }) => {
 		const ownLots = result.facts.lots.filter(lot => lot.runId === run.id && lot.typeId === row.typeId);
 		const boughtUnits = ownLots.reduce((sum, lot) => sum + lot.qty, 0);
 		const gross = typeSells.reduce((sum, s) => sum + s.gross, 0);
+		const sales = [
+			...typeSells.map(s => ({ date: s.date, qty: s.qty })),
+			...result.uncoveredSells.filter(u => u.typeId === row.typeId).map(u => ({ date: u.date, qty: u.qty }))
+		];
 		out.set(row.typeId, {
+			sales,
+			boughtUnits: boughtUnits > 0 ? boughtUnits : row.qty,
 			units,
 			soldOut: boughtUnits > 0 ? units >= boughtUnits : units >= row.qty,
 			basis: boughtUnits > 0 ? 'run' : 'type',
 			relistFraction: gross > 0 ? typeSells.reduce((sum, s) => sum + s.relistShare, 0) / gross : null,
 			profitPerUnit: matchedUnits > 0 ? typeSells.reduce((sum, s) => sum + s.profit, 0) / matchedUnits : null
 		});
+	}
+	return out;
+};
+
+// When the pooled characters first had a sell order of `typeId` at `stationId` that was still up at `copiedMs`, in ms, or
+// null. `orders` is a list of {issuedMs, aliveUntilMs} (see listingsOf). The earliest issue date wins.
+const firstListedMs = (listings, typeId, stationId, copiedMs) => {
+	let first = null;
+	for (const o of listings) {
+		if (o.typeId !== typeId || o.locationId !== stationId || !(o.aliveUntilMs >= copiedMs)) continue;
+		if (first === null || o.issuedMs < first) first = o.issuedMs;
+	}
+	return first;
+};
+
+// Every sell order the pooled characters' ledgers show, as {typeId, locationId, issuedMs, aliveUntilMs}: the order log's
+// orders (the first issue date on the path; alive until the order's end, or still up), orders-history rows (issued, and
+// issued + duration as the latest it could have been up) and the open orders of the snapshots (up at the snapshot).
+const listingsOf = (ledger, ids, inputs) => {
+	const out = [];
+	const ms = (text) => Date.parse(text);
+	for (const id of ids) {
+		let log = {};
+		try {
+			log = ledger.readOrderLog(id) || {};
+		} catch (e) {
+			// an unreadable log: the other two sources below
+		}
+		for (const entry of Object.values(log)) {
+			if (!entry || entry.isBuy || !Array.isArray(entry.path) || entry.path.length === 0) continue;
+			const issued = Math.min(...entry.path.map(step => ms(step.issued)).filter(Number.isFinite));
+			if (!Number.isFinite(issued)) continue;
+			out.push({ typeId: entry.typeId, locationId: entry.locationId, issuedMs: issued, aliveUntilMs: entry.end ? ms(entry.end.at) : Infinity });
+		}
+		for (const row of (inputs.ledgers[id] && inputs.ledgers[id].ordersHistory) || []) {
+			if (!row || row.is_buy_order) continue;
+			const issued = ms(row.issued);
+			if (Number.isFinite(issued)) out.push({ typeId: row.type_id, locationId: row.location_id, issuedMs: issued, aliveUntilMs: issued + (Number(row.duration) || 0) * DAY_MS });
+		}
+		for (const snap of inputs.snapshots[id] || []) {
+			for (const order of snap.orders || []) {
+				if (!order || order.is_buy_order) continue;
+				const issued = ms(order.issued);
+				if (Number.isFinite(issued)) out.push({ typeId: order.type_id, locationId: order.location_id, issuedMs: issued, aliveUntilMs: ms(snap.syncedAt) });
+			}
+		}
 	}
 	return out;
 };
@@ -243,6 +300,7 @@ const TERMS = [
 	'  capMean = the saved sell price (the lower of the listing price and the mean of the last profitable days\' highs);',
 	'  capMax = the lower of the listing price and the max of those highs; capList = the listing price (cheapest destination listing - 0.01)',
 	'  shown = not filtered by the estimate (column filters are not saved); share = 1 ÷ (1 + rivals), predicted; realized share = sold ÷ the market\'s sell-side volume',
+	'  share while listed = units sold on the days listed with stock ÷ the market\'s sell-side volume on those days (days before the first listing and after the sold-out day left out)',
 	'  clears = the window\'s high reached cost/item × min ROI ÷ (1 - sell tax), relists ignored; a window without trades does not clear',
 	'  rejected-missed = the variant rejected the row and the market cleared it; rejected-right = rejected, not cleared;',
 	'  accepted-right = accepted and cleared; accepted-wrong = accepted, not cleared',
@@ -381,9 +439,18 @@ const main = async (argv, deps = {}) => {
 		}
 	}
 
+	let listings = [];
+	if (inputs !== null) {
+		try {
+			listings = listingsOf(createLedger({ dataDir }), pool.ids, inputs);
+		} catch (e) {
+			ledgerNote = `${ledgerNote ? `${ledgerNote}; ` : ''}the order log could not be read (${e.message}); first sales stand in for first listings`;
+		}
+	}
+
 	// ---- score
 	const points = [];
-	const counts = { predictions: 0, shown: 0, copied: 0, noContext: 0, noHistory: 0, noM4: 0, realizedRows: 0, byRun: 0, byType: 0, computeFailures: 0, rateRows: 0, checked: 0, exact: 0, within1: 0, mismatches: [] };
+	const counts = { predictions: 0, shown: 0, copied: 0, noContext: 0, noHistory: 0, noM4: 0, realizedRows: 0, byRun: 0, byType: 0, computeFailures: 0, rateRows: 0, capOffRuns: 0, checked: 0, exact: 0, within1: 0, mismatches: [] };
 	for (const run of runs) {
 		const trimmed = run.contextTrimmedAt !== undefined || !run.context || typeof run.context !== 'object';
 		for (const row of run.rows) if (trimmed || !run.context[row.typeId]) counts.noContext++;
@@ -433,6 +500,10 @@ const main = async (argv, deps = {}) => {
 			err(`realized sales of ${run.id} could not be worked out: ${e.message}`);
 			continue;
 		}
+		// the run's own cap state: a run saved before the spike cap is estimated again without it
+		const hadCap = backtest.runHadSpikeCap(run);
+		const estimateConfig = backtest.estimateConfigOf(run.config, run.horizonDays, { spikeCapOff: !hadCap });
+		let capOffCounted = false;
 		for (const row of run.rows) {
 			const sale = realized.get(row.typeId);
 			if (!sale) continue;
@@ -441,9 +512,15 @@ const main = async (argv, deps = {}) => {
 			if (quantity) {
 				// the rivals as a re-price rate, from the context the run saved, at the clock of the report
 				const trimmed = run.contextTrimmedAt !== undefined || !run.context || typeof run.context !== 'object';
-				const args = [row, trimmed ? null : run.context[row.typeId], backtest.estimateConfigOf(run.config, run.horizonDays), estimate, run.reportGeneratedAt];
+				const args = [row, trimmed ? null : run.context[row.typeId], estimateConfig, estimate, run.reportGeneratedAt];
 				const rate = backtest.reEstimate(...args);
-				if (rate) counts.rateRows++;
+				if (rate) {
+					counts.rateRows++;
+					if (!hadCap && !capOffCounted) {
+						capOffCounted = true;
+						counts.capOffRuns++;
+					}
+				}
 				// self-check: the same inputs under 'decay' should give the recommendation the run saved
 				const decay = rate ? backtest.reEstimate(...args, 'decay') : null;
 				const check = backtest.checkScore(row, decay);
@@ -456,7 +533,9 @@ const main = async (argv, deps = {}) => {
 				counts.realizedRows++;
 				if (sale.basis === 'run') counts.byRun++;
 				else counts.byType++;
-				points.push({ block: 'quantity', ...quantity, ...backtest.rateScore(quantity, rate), ...backtest.decayScore(quantity, decay) });
+				const listing = backtest.listingScore({ window, sales: sale.sales, bought: sale.boughtUnits, firstListedMs: firstListedMs(listings, row.typeId, run.route.endStationId, window.copiedMs), historyDays: rows });
+				const daysToFirstListing = listing.firstListedDay === null ? null : Math.max(0, Math.round((Date.parse(`${listing.firstListedDay}T00:00:00Z`) - Math.floor(window.copiedMs / DAY_MS) * DAY_MS) / DAY_MS));
+				points.push({ block: 'quantity', ...quantity, ...backtest.rateScore(quantity, rate), ...backtest.decayScore(quantity, decay), ...listing, daysToFirstListing, windowDays: window.days });
 			}
 			const relist = backtest.relistScore(row, sale);
 			if (relist) points.push({ block: 'relist', ...relist });
@@ -475,11 +554,13 @@ const main = async (argv, deps = {}) => {
 	if (tally.stop) lines.push(`  fetching stopped: ${tally.stop.reason}${tally.stop.until ? ` until ${new Date(tally.stop.until).toISOString()}` : ''}; ${toFetch.length - (tally.done || 0)} pairs not asked`);
 	const ledgerText = ledgerNote || (pool.ids.length === 0 ? 'none found, so no realized sales' : `${plural(pool.ids.length, 'character')} pooled (${pool.source})`);
 	lines.push(`ledgers: ${ledgerText}; copied rows with realized sales scored: ${counts.realizedRows} (${counts.byRun} by the run's own lots, ${counts.byType} by type only)${counts.computeFailures > 0 ? `; ${counts.computeFailures} runs failed` : ''}`);
-	lines.push(`rivals as a rate: ${counts.rateRows} of the ${counts.realizedRows} scored copied rows estimated again from the run's saved context (RIVAL_MODEL 'rate', at the report's clock; the demand as saved)`);
-	lines.push(`re-estimate check: ${counts.exact} of ${counts.checked} rows reproduce the saved recommendation under 'decay' (${counts.within1} within 1 unit)${counts.mismatches.length > 0 ? `; not exact: ${counts.mismatches.slice(0, 3).join(', ')}` : ''}`);
+	const summary = backtest.summarize(points, { rules: options.rules });
+	const left = summary.quantity.leftOut;
+	lines.push(`rivals as a rate: ${counts.rateRows} of the ${counts.realizedRows} scored copied rows estimated again from the run's saved context (RIVAL_MODEL 'rate', at the report's clock; the demand as saved); re-estimated recommendations under 1 unit left out of the two re-estimated sold ÷ recommended lines: ${left.decay} as decay, ${left.rate} as a rate`);
+	lines.push(`re-estimate check: ${counts.exact} of ${counts.checked} rows reproduce the saved recommendation under 'decay' (${counts.within1} within 1 unit; cap off for ${plural(counts.capOffRuns, 'run')} saved before it)${counts.mismatches.length > 0 ? `; not exact: ${counts.mismatches.slice(0, 3).join(', ')}` : ''}`);
 	lines.push(...TERMS);
 	lines.push('');
-	lines.push(...backtest.renderTable(backtest.summarize(points, { rules: options.rules })));
+	lines.push(...backtest.renderTable(summary));
 	lines.push('');
 	lines.push(noPredictions.length === 0
 		? 'runs without predictions (saved before P5.1): none'

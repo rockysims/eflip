@@ -102,20 +102,26 @@
 	// mirrors estimate.js calcDemand's split (copied, so this module stays self-contained); calcDemand's day filters
 	// (buy-order-fill days, unprofitable days, spikes) are left out: this is what the market did, not what we could
 	// have sold.
-	const windowVolume = (historyDays, window) => {
+	const sellSideByDay = (historyDays, window) => {
 		const days = daysInWindow(historyDays, window)
 			.filter(day => isNum(day.volume) && day.volume > 0 && isNum(day.average) && isNum(day.lowest));
-		const span = window && Number.isInteger(window.days) ? window.days : null;
-		if (days.length === 0) return { volume: 0, tradeDays: 0, days: span };
+		const byDate = new Map();
+		if (days.length === 0) return { byDate, tradeDays: 0 };
 		const middle = avg(days.map(day => (day.highest + day.lowest) / 2));
-		let volume = 0;
 		for (const day of days) {
 			const highFrac = day.highest === day.lowest
 				? (day.highest >= middle ? 1 : 0)
 				: clamp01((day.average - day.lowest) / (day.highest - day.lowest));
-			volume += highFrac * day.volume;
+			byDate.set(day.date, highFrac * day.volume);
 		}
-		return { volume, tradeDays: days.length, days: span };
+		return { byDate, tradeDays: days.length };
+	};
+	const windowVolume = (historyDays, window) => {
+		const span = window && Number.isInteger(window.days) ? window.days : null;
+		const { byDate, tradeDays } = sellSideByDay(historyDays, window);
+		let volume = 0;
+		for (const part of byDate.values()) volume += part;
+		return { volume, tradeDays, days: span };
 	};
 
 	// The market's sell-side volume over the window against the demand the prediction expected over it (daily
@@ -170,21 +176,95 @@
 		};
 	};
 
+	// The UTC days of a window as dates, oldest first.
+	const windowDates = (window) => {
+		const out = [];
+		if (!window || !Number.isInteger(window.days)) return out;
+		for (let i = 0; i < window.days; i++) out.push(utcDate(window.startMs + i * DAY_MS));
+		return out;
+	};
+
+	// One copied row's window split into days it could not sell and days it could (planning/2026-12-10-demand-spikes-and-
+	// idle-days, notes 15): before the first listing (nothing for sale yet, so the share is zero by construction), listed
+	// with stock, and after the sold-out day (nothing left). Then the share on the listed-with-stock days alone: units sold
+	// on them ÷ the market's sell-side volume on the same days (sellSideByDay, the split windowVolume uses).
+	//   window         horizonWindow's
+	//   sales          [{date (ISO), qty}] the type's sales at the destination in the window (the copy day included)
+	//   bought         the quantity that sold out means selling (the run's own lots of the type, else the copied one)
+	//   firstListedMs  when the pooled characters first had a sell order of the type there (ms), or null when the ledger
+	//                  gave none; a sale proves a listing, so an earlier first sale replaces a later (or missing) listing
+	//   historyDays    the destination's region history rows (ESI), or null without them
+	// Answers {firstListedDay (UTC date or null), firstListedSource ('ledger' | 'first sale' | null), soldOutDay (the first
+	// day the cumulative units reached `bought`, or null), listedDays (the dates counted), unlistedDays (count before the
+	// first listing, all of them without one), daysAfterSoldOut (count), shareWhileListed (null without listed days, or
+	// without market volume on them), unitsListed, volumeListed}. firstListedDay may precede the window (an order that was
+	// already up at the copy).
+	const listingScore = ({ window, sales, bought, firstListedMs, historyDays }) => {
+		const dates = windowDates(window);
+		const list = (Array.isArray(sales) ? sales : []).filter(sale => sale && isNum(sale.qty) && sale.qty > 0 && Number.isFinite(Date.parse(sale.date)))
+			.map(sale => ({ day: utcDate(Date.parse(sale.date)), qty: sale.qty }))
+			.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
+		let soldOutDay = null;
+		if (isNum(bought) && bought > 0) {
+			let cumulative = 0;
+			for (const sale of list) {
+				cumulative += sale.qty;
+				if (cumulative >= bought) {
+					soldOutDay = sale.day;
+					break;
+				}
+			}
+		}
+		const ledgerDay = isNum(firstListedMs) ? utcDate(firstListedMs) : null;
+		const saleDay = list.length > 0 ? list[0].day : null;
+		let firstListedDay = ledgerDay;
+		let firstListedSource = ledgerDay === null ? null : 'ledger';
+		if (saleDay !== null && (firstListedDay === null || saleDay < firstListedDay)) {
+			firstListedDay = saleDay;
+			firstListedSource = ledgerDay === null ? 'first sale' : 'ledger';
+		}
+		const listedDays = dates.filter(d => firstListedDay !== null && d >= firstListedDay && (soldOutDay === null || d <= soldOutDay));
+		const unlistedDays = dates.filter(d => firstListedDay === null || d < firstListedDay).length;
+		const daysAfterSoldOut = dates.filter(d => soldOutDay !== null && d > soldOutDay && firstListedDay !== null && d >= firstListedDay).length;
+		const { byDate } = sellSideByDay(historyDays, window);
+		const used = new Set(listedDays);
+		const unitsListed = list.filter(sale => used.has(sale.day)).reduce((sum, sale) => sum + sale.qty, 0);
+		const volumeListed = listedDays.reduce((sum, d) => sum + (byDate.get(d) || 0), 0);
+		return {
+			firstListedDay, firstListedSource, soldOutDay, listedDays, unlistedDays, daysAfterSoldOut, unitsListed, volumeListed,
+			shareWhileListed: listedDays.length > 0 && historyDays && volumeListed > 0 ? Math.min(1, unitsListed / volumeListed) : null
+		};
+	};
+
 	//--- the rivals rule compared (planning/2026-12-10-demand-spikes-and-idle-days, M2/M3)
 
 	// The estimate config a saved run lets us rebuild: its saved fees and floor (config: SELL_TAX, BROKER_FEE,
 	// HAULING_REWARD_FRACTION, MIN_ROI) and its horizon. The listing fee a relist is charged at is BROKER_FEE. Everything
 	// else (the history windows, the cost limit, the rivals constants) is the estimate's default. null for a run
 	// without a usable config or horizon.
-	const estimateConfigOf = (config, horizonDays) => {
+	const estimateConfigOf = (config, horizonDays, { spikeCapOff = false } = {}) => {
 		if (!config || !isNum(config.SELL_TAX) || !isNum(config.MIN_ROI) || !isNum(config.HAULING_REWARD_FRACTION) || !Number.isInteger(horizonDays) || horizonDays < 1) return null;
 		return {
 			DAYS_TO_COMPLETE: horizonDays,
 			HAULING_REWARD_FRACTION: config.HAULING_REWARD_FRACTION,
 			MIN_ROI: config.MIN_ROI,
 			SELL_TAX: config.SELL_TAX,
-			RELIST_FEE_RATE: isNum(config.BROKER_FEE) ? config.BROKER_FEE : 0
+			RELIST_FEE_RATE: isNum(config.BROKER_FEE) ? config.BROKER_FEE : 0,
+			// a non-positive multiple turns estimate.js's spike cap off (capDays)
+			...(spikeCapOff ? { SPIKE_CAP_MULTIPLE: 0 } : {})
 		};
+	};
+
+	// Whether a saved run's predictions were made with the spike cap: they carry dailyDemandModelUncapped (added with the
+	// cap, in the recommendation or beside it on the entry), as a number, on any prediction or copied row of the run. A
+	// run saved before the cap has none, and re-estimating it with today's cap would cut days its own estimate kept.
+	const runHadSpikeCap = (run) => {
+		const has = (entry) => {
+			if (!entry || typeof entry !== 'object') return false;
+			const rec = entry.recommendation && typeof entry.recommendation === 'object' ? entry.recommendation : {};
+			return isNum(rec.dailyDemandModelUncapped) || isNum(entry.dailyDemandModelUncapped);
+		};
+		return !!run && ((Array.isArray(run.predictions) && run.predictions.some(has)) || (Array.isArray(run.rows) && run.rows.some(has)));
 	};
 
 	// What the book log saw of a copied row, as far as the row kept it (the run saves the blend's parts, not the log):
@@ -242,9 +322,13 @@
 	};
 
 	// The 'decay' re-estimate beside a quantity point: {decayRecommended, decayRatioRecommended: sold ÷ it}, null without one.
+	// A re-estimate recommending under 1 unit (a 0) leaves the ratio null and sets decayLeftOut: a row that "should have"
+	// bought nothing makes sold ÷ recommended huge and swamps the mean. summarize counts them.
+	const MIN_RATIO_RECOMMENDED = 1;
 	const decayScore = (quantity, decayEstimate) => ({
 		decayRecommended: decayEstimate ? decayEstimate.recommended : null,
-		decayRatioRecommended: decayEstimate && quantity && decayEstimate.recommended > 0 && isNum(quantity.soldInWindow) ? quantity.soldInWindow / decayEstimate.recommended : null
+		decayRatioRecommended: decayEstimate && quantity && decayEstimate.recommended >= MIN_RATIO_RECOMMENDED && isNum(quantity.soldInWindow) ? quantity.soldInWindow / decayEstimate.recommended : null,
+		decayLeftOut: !!decayEstimate && isNum(decayEstimate.recommended) && decayEstimate.recommended < MIN_RATIO_RECOMMENDED
 	});
 
 	// The 'rate' re-estimate beside a quantity point: {rateRecommended, rateShare, rateRatioRecommended: sold ÷ the 'rate'
@@ -252,7 +336,8 @@
 	const rateScore = (quantity, reEstimated) => ({
 		rateRecommended: reEstimated ? reEstimated.recommended : null,
 		rateShare: reEstimated ? reEstimated.share : null,
-		rateRatioRecommended: reEstimated && quantity && reEstimated.recommended > 0 && isNum(quantity.soldInWindow) ? quantity.soldInWindow / reEstimated.recommended : null
+		rateRatioRecommended: reEstimated && quantity && reEstimated.recommended >= MIN_RATIO_RECOMMENDED && isNum(quantity.soldInWindow) ? quantity.soldInWindow / reEstimated.recommended : null,
+		rateLeftOut: !!reEstimated && isNum(reEstimated.recommended) && reEstimated.recommended < MIN_RATIO_RECOMMENDED
 	});
 
 	// The relists a copied row's sales paid, as a fraction of the sell price, beside what the run charged for them:
@@ -368,11 +453,20 @@
 		const q = of('quantity');
 		const metric = (name, values) => ({ metric: name, ...stats(values) });
 		const soldOut = q.filter(point => point.soldOut === true).length;
+		const out = q.filter(point => point.soldOut === true);
+		const kept = q.filter(point => point.soldOut !== true);
+		const listed = q.filter(point => typeof point.firstListedDay === 'string' && point.listedDays !== undefined);
+		const inside = listed.filter(point => Array.isArray(point.listedDays) && point.listedDays.length > 0);
 		const quantity = {
 			rows: [
 				metric('sold ÷ bought', q.map(point => point.ratio)),
 				metric('sold ÷ recommended', q.map(point => point.ratioRecommended)),
+				metric('sold ÷ recommended, sold out', out.map(point => point.ratioRecommended)),
+				metric('sold ÷ recommended, not sold out', kept.map(point => point.ratioRecommended)),
 				metric('realized share', q.map(point => point.realizedShare)),
+				metric('realized share, sold out', out.map(point => point.realizedShare)),
+				metric('realized share, not sold out', kept.map(point => point.realizedShare)),
+				metric('share while listed', q.map(point => point.shareWhileListed)),
 				metric('predicted share', q.map(point => point.predictedShare)),
 				metric('realized ÷ predicted profit/unit', q.map(point => point.profitRatio)),
 				metric('market volume ÷ predicted demand', of('demand').map(point => point.ratio)),
@@ -382,7 +476,19 @@
 				metric('sold ÷ recommended, rivals as a rate', q.map(point => point.rateRatioRecommended)),
 				metric('predicted share, rivals as a rate', q.map(point => point.rateShare))
 			],
-			soldOut: { n: q.length, count: soldOut, share: q.length > 0 ? soldOut / q.length : null }
+			soldOut: { n: q.length, count: soldOut, share: q.length > 0 ? soldOut / q.length : null },
+			// when the copied rows' windows began selling: rows listed inside the window, the days from the copy to the first
+			// listing (never under 0) and the window days before it; fromSale counts the rows whose first sale stood in
+			listing: {
+				n: q.length,
+				listed: inside.length,
+				fromSale: listed.filter(point => point.firstListedSource === 'first sale').length,
+				firstDays: stats(inside.map(point => point.daysToFirstListing).filter(isNum)),
+				unlistedDays: stats(q.map(point => point.unlistedDays).filter(isNum)),
+				windowDays: q.length > 0 && isNum(q[0].windowDays) ? q[0].windowDays : null
+			},
+			// re-estimated rows whose recommendation was under 1 unit, left out of the two re-estimated sold ÷ recommended lines
+			leftOut: { decay: q.filter(point => point.decayLeftOut === true).length, rate: q.filter(point => point.rateLeftOut === true).length }
 		};
 
 		const filters = variants.map(variant => {
@@ -439,6 +545,11 @@
 		));
 		const so = summary.quantity.soldOut;
 		lines.push(`sold out in the window: ${so.count} of ${so.n} (${ratioText(so.share)})`);
+		const li = summary.quantity.listing;
+		if (li) {
+			const days = (m) => (isNum(m.median) ? m.median.toFixed(1) : '-');
+			lines.push(`listed: ${li.listed} of ${li.n} copied rows listed inside the window; first listing median ${days(li.firstDays)} days after the copy; unlisted days median ${days(li.unlistedDays)} of the window${isNum(li.windowDays) ? ` (${li.windowDays} days)` : ''}${li.fromSale > 0 ? `; first sale stands in for the first listing on ${li.fromSale} rows (the ledger gave none)` : ''}`);
+		}
 		lines.push('');
 		lines.push('filters: each variant\'s verdicts on the saved predictions; clears = the window\'s high reached the price returning the min ROI');
 		lines.push(...columns(
@@ -469,6 +580,10 @@
 		demandScore,
 		demandScoreUncapped,
 		quantityScore,
+		listingScore,
+		sellSideByDay,
+		runHadSpikeCap,
+		MIN_RATIO_RECOMMENDED,
 		estimateConfigOf,
 		reEstimate,
 		checkScore,
