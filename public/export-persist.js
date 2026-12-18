@@ -162,6 +162,10 @@
 	// `demandSpike` ({date, volume, highVolume, orderCount, countedAs}) and `fillSpike` ({date, units, countedAs};
 	// runs saved 2026-12-11..17 hold {from, to, units, countedAs}, a book-log sample pair) are the history day and the
 	// observed day the spike cap cut, or null (estimate.js report).
+	// {listed, held, inTransit} (numbers) or null: what the linked characters had of this type at the last Refresh.
+	const stockedOf = (value) => (value && typeof value === 'object'
+		? { listed: numOrNull(value.listed) ?? 0, held: numOrNull(value.held) ?? 0, inTransit: numOrNull(value.inTransit) ?? 0 }
+		: null);
 	const predictionOf = (row) => {
 		const base = row.base || row.report;
 		return {
@@ -173,7 +177,8 @@
 			recommendation: recommendationOf(base),
 			...Object.fromEntries(PREDICTION_EXTRA_FIELDS.map(key => [key, numOrNull(base[key])])),
 			demandSpike: base.demandSpike ? { ...base.demandSpike } : null,
-			fillSpike: base.fillSpike ? { ...base.fillSpike } : null
+			fillSpike: base.fillSpike ? { ...base.fillSpike } : null,
+			stocked: stockedOf(row.stocked)
 		};
 	};
 
@@ -268,7 +273,127 @@
 		});
 	};
 
+	// --- the stocked items list: lines Rocky types, and the block Refresh generates under a marker ---
+	const STOCKED_MARKER_PREFIX = '// --- from the linked characters, refreshed';
+	const STOCKED_PREVIOUS_PREFIX = '// --- before that, refreshed';
+
+	// The item name of one line of the list: what stands before the first " //", trimmed; null for a blank
+	// line or a comment line.
+	const stockedNameOf = (line) => {
+		const text = String(line ?? '').trim();
+		if (text === '' || text.startsWith('//')) return null;
+		const at = text.indexOf(' //');
+		const name = (at < 0 ? text : text.slice(0, at)).trim();
+		return name === '' ? null : name;
+	};
+
+	// The list's lines in three parts: Rocky's own (before the marker), the generated block, the previous one.
+	const splitStockedText = (text) => {
+		const lines = String(text ?? '').split('\n');
+		const first = lines.findIndex(line => line.trim().startsWith(STOCKED_MARKER_PREFIX));
+		if (first < 0) return { own: lines, generated: [], previous: [] };
+		const rest = lines.slice(first + 1);
+		const second = rest.findIndex(line => line.trim().startsWith(STOCKED_PREVIOUS_PREFIX));
+		return {
+			own: lines.slice(0, first),
+			generated: second < 0 ? rest : rest.slice(0, second),
+			previous: second < 0 ? [] : rest.slice(second + 1)
+		};
+	};
+
+	const isoDay = (iso) => (Number.isFinite(Date.parse(iso)) ? new Date(iso).toISOString().slice(0, 10) : null);
+	const hhmmUtc = (ms) => new Date(ms).toISOString().slice(11, 16);
+	const stampUtc = (ms) => `${new Date(ms).toISOString().slice(0, 10)} ${hhmmUtc(ms)} UTC`;
+	const sameUtcDay = (a, b) => new Date(a).toISOString().slice(0, 10) === new Date(b).toISOString().slice(0, 10);
+	// what the last sync of one character means, beside its time: nothing while it went well
+	const SYNC_STATUS_WORDS = { relink: 'needs re-linking', failed: 'last sync failed', partial: 'last sync partial' };
+	// "Grant Isk synced 14:05", "Grant Isk synced 2026-12-07 18:40 (needs re-linking)" (the date when it is not
+	// today's), "Grant Isk never synced": one character of GET /api/stock's `characters` as the words say it.
+	const syncedWordsOf = (character, nowMs) => {
+		const at = Date.parse(character.syncedAt);
+		const name = character.characterName || `character ${character.characterId}`;
+		const status = SYNC_STATUS_WORDS[character.status] ? ` (${SYNC_STATUS_WORDS[character.status]})` : '';
+		if (!Number.isFinite(at)) return `${name} never synced${status}`;
+		return `${name} synced ${sameUtcDay(at, nowMs) ? hhmmUtc(at) : `${new Date(at).toISOString().slice(0, 10)} ${hhmmUtc(at)}`}${status}`;
+	};
+
+	// "courier 238064411 since 2026-12-11", "exchange 77 since 2026-12-16"; a stage the page does not know by its name
+	const stagePhrase = (stage) => {
+		const day = isoDay(stage.since);
+		const since = day ? ` since ${day}` : '';
+		return `${stage.stage}${stage.contractId != null ? ` ${stage.contractId}` : ''}${since}`;
+	};
+
+	// The words of the trailing comment: "12 listed, 3 held (Grant Isk); in transit: 5, courier 238064411 since 2026-12-11".
+	// `stock` is a stocked entry or null, `transit` an inTransit entry or null.
+	const stockedWords = (stock, transit) => {
+		const parts = [];
+		if (stock) {
+			const counts = [];
+			if (stock.listed > 0) counts.push(`${stock.listed} listed`);
+			if (stock.held > 0) counts.push(`${stock.held} held`);
+			if (counts.length) {
+				const who = [...new Set((stock.byCharacter || []).filter(c => c.listed > 0 || c.held > 0).map(c => c.characterName).filter(Boolean))];
+				parts.push(counts.join(', ') + (who.length ? ` (${who.join(', ')})` : ''));
+			}
+		}
+		if (transit && transit.units > 0) {
+			const stages = (transit.stages || []).map(stagePhrase);
+			parts.push(`in transit: ${[transit.units, ...[...new Set(stages)]].join(', ')}`);
+		}
+		return parts.join('; ');
+	};
+
+	// The generated lines of a GET /api/stock answer, one per type, in the answer's order (stocked first, then the
+	// types only in transit). options: {names: {<typeId>: name} for the names the
+	// server lacked}. A type with no name stays a comment ("// type 123 // ..."), it cannot resolve.
+	const stockedLinesFrom = (answer, options = {}) => {
+		const stocked = Array.isArray(answer?.stocked) ? answer.stocked : [];
+		const inTransit = Array.isArray(answer?.inTransit) ? answer.inTransit : [];
+		const transitById = new Map(inTransit.map(entry => [entry.typeId, entry]));
+		const seen = new Set();
+		const lines = [];
+		const add = (typeId, name, stock, transit) => {
+			const words = stockedWords(stock, transit);
+			const resolved = name ?? options.names?.[typeId] ?? null;
+			lines.push(resolved ? (words ? `${resolved} // ${words}` : resolved) : `// type ${typeId} // ${words}`);
+		};
+		for (const entry of stocked) {
+			seen.add(entry.typeId);
+			add(entry.typeId, entry.name, entry, transitById.get(entry.typeId) ?? null);
+		}
+		for (const entry of inTransit) {
+			if (!seen.has(entry.typeId)) add(entry.typeId, entry.name, null, entry);
+		}
+		return lines;
+	};
+
+	// The text after a Refresh: Rocky's lines, the new marker and lines, then the last block commented out under
+	// "before that" (the one before it is dropped). options: {nowMs, characters: [{characterName, syncedAt}]}.
+	const mergeStockedText = (text, lines, { nowMs, characters = [] } = {}) => {
+		const { own, generated } = splitStockedText(text);
+		while (own.length && own[own.length - 1].trim() === '') own.pop();
+		const synced = characters.map(c => syncedWordsOf(c, nowMs));
+		const out = [...own, `${STOCKED_MARKER_PREFIX} ${stampUtc(nowMs)}${synced.length ? ` (${synced.join(', ')})` : ''} ---`, ...lines];
+		const kept = generated.filter(line => line.trim() !== '');
+		if (kept.length) {
+			const oldMarker = String(text ?? '').split('\n').find(line => line.trim().startsWith(STOCKED_MARKER_PREFIX)) || '';
+			const when = (/refreshed (\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC)/.exec(oldMarker) || [])[1];
+			out.push(`${STOCKED_PREVIOUS_PREFIX} ${when ?? 'earlier'} ---`);
+			for (const line of kept) out.push(line.trim().startsWith('//') ? line : `// ${line}`);
+		}
+		return out.join('\n');
+	};
+
 	return {
+		STOCKED_MARKER_PREFIX,
+		STOCKED_PREVIOUS_PREFIX,
+		stockedNameOf,
+		splitStockedText,
+		stockedWords,
+		stockedLinesFrom,
+		mergeStockedText,
+		syncedWordsOf,
 		BOOK_DEPTH,
 		ORDER_FIELDS,
 		HISTORY_FIELDS,
