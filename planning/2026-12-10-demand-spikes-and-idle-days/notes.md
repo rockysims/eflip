@@ -279,3 +279,8 @@ and the sell-side days (17,890–100,000 ISK) are 133, 61, 65 and 96 units; medi
 merged and live 2026-12-17: the history side now counts the day as 3 × the sell-side runner-up
 (≈ 400), and the observed side (3,000 inside the 5-day window, full coverage) still carries it:
 the case M4 fixes. Test fixture for P4.2.
+
+Smoke test 2026-12-17 (scratchpad copy of this Mac's data, region book off, port 5003): run finished,
+7,765 reports, 638 rows; three rendered rows named a cut observed day, the help names 30 days, console
+errors only the page's cache-miss 404s. A split day reads fractional units (3.634), so the tooltip rounds
+them. P4.1's timing: 358 logs at a 30-day window compute in ~14 ms, so no cache.

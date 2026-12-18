@@ -159,8 +159,9 @@
 	// recommendation (the row's own quantity is a copy-time choice, so the factored report is not the prediction).
 	// A row of the table the copy did not pick is here too, so the backtest can score rejected items. The
 	// prediction fields are the recommendation's only: a second flat copy would make each entry about 40 % bigger.
-	// `demandSpike` ({date, volume, highVolume, orderCount, countedAs}) and `fillSpike` ({from, to, units, countedAs})
-	// are the history day and the book-log sample pair the spike cap cut, or null (estimate.js report).
+	// `demandSpike` ({date, volume, highVolume, orderCount, countedAs}) and `fillSpike` ({date, units, countedAs};
+	// runs saved 2026-12-11..17 hold {from, to, units, countedAs}, a book-log sample pair) are the history day and the
+	// observed day the spike cap cut, or null (estimate.js report).
 	const predictionOf = (row) => {
 		const base = row.base || row.report;
 		return {

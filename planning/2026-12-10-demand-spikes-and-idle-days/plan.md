@@ -173,7 +173,7 @@ default and lands the page words. Amend here.
 `docs/export-improvements-plan.md`, `docs/ui-decisions/`, `README.md`. Not touched:
 `public/results*.js`, `public/orders*.js`, `public/insights*.js`, `lib/sync.js`, `lib/derive.js`.
 
-## M4 — the observed demand in days, over 30 days with recency weighting (added 2026-12-17; notes.md §12–13)
+## M4 — the observed demand in days, over 30 days with recency weighting (added 2026-12-17; notes.md §12–13) — done 2026-12-17, gate 745
 
 Size sm–md. Agents: sonnet for P4.1 (market-stats: a bounded data change), opus for P4.2 (the cap
 with the model as the floor, in the estimate), sonnet for P4.3 (page words, persistence, docs).
